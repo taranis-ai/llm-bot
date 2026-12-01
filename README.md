@@ -2,7 +2,7 @@
 
 Async Python library and LLM-backed bot service.
 
-The current implementation exposes embeddings, stateless chat and grounded HRAG answering, sentiment analysis,
+The current implementation exposes image captioning, embeddings, stateless chat and grounded HRAG answering, sentiment analysis,
 title generation, summary, named entity recognition, entity relationship extraction, structured graph retrieval planning,
 translation, linking, clustering, and classification endpoints backed by OpenAI-compatible APIs and a decisions API.
 
@@ -43,6 +43,8 @@ asyncio.run(main())
 In an existing async application, use `await summarize(...)` directly. Other
 tasks follow the same pattern: request models in `llm_bot.schemas`, async functions
 in `llm_bot.tasks` (for example, `ner.extract_entities` and `translate.translate_text`).
+For image captions, pass an `Image2TextRequest` to `await describe_image(request)`.
+Import `describe_image` and its batch counterpart `prepare_image2text` from `llm_bot.tasks.image2text`.
 Generative tasks accept an optional `client=LLMClient(...)` to override the connection;
 import it from `llm_bot.client`. Inputs and outputs are Pydantic models, and errors
 propagate to the caller. Linking also needs the `LOOKUP_*` configuration. Cybersecurity classification uses the independent `DECISIONS_*`
@@ -78,6 +80,11 @@ Configure the following values in `.env`:
 - `LLM_API_MODE`: `responses` (default) or `chat_completions`
 
 See [Configuration](docs/configuration.md) for optional settings.
+
+`POST /image2text` accepts JPEG, PNG, and WebP uploads up to 5 MiB and captions them with a vision-capable
+`LLM_MODEL`. The Taranis Image2Text bot can use this Python library with its
+configured vision endpoint or send images to AIT Media Intelligence (Media Miner).
+See the [bot settings](docs/configuration.md#image-captioning) and [HTTP upload example](docs/api.md#post-image2text).
 
 To route `/cybersec-classification` to a decision model, also set `DECISIONS_URL`
 to the full endpoint URL, `DECISIONS_MODEL`, and `DECISIONS_API_KEY` if required.

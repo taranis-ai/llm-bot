@@ -12,6 +12,28 @@ For Python library use, set configuration before importing task modules.
 - `LLM_MODEL` (optional if your OpenAI-compatible backend provides a default model)
 - `LLM_API_MODE`: `responses` (default) or `chat_completions`
 
+## Image captioning
+
+The **Captioning API** setting on the Image2Text bot in Taranis Admin selects the provider.
+
+- **llm-bot** (`llm_bot`) uses the Python library to send images to a vision-capable
+  endpoint. Select an endpoint on the bot or inherit the **Image descriptions**
+  assignment or shared default. The endpoint's processing mode controls realtime
+  or OpenRouter batch execution.
+- **Media Miner API** (`media_miner`, the default) sends images to AIT Media
+  Intelligence using the bot's Media Miner username and password.
+
+Run the bot on an image that lacks a description and check the caption in Assess.
+[Taranis Image2Text guide](https://github.com/taranis-ai/taranis-ai/blob/a4bce49c6df5e527610077eb7db6c69b13acf3c2/docs/osint-sources.md#news-item-images)
+
+For clients calling **`POST /image2text`**, configure the service's `LLM_*` connection with a
+vision-capable model that supports image input and structured JSON output.
+The provider schema requires one `description` string. The service validates caption length and rejects NUL characters locally.
+Both `responses` and `chat_completions` support inline images. Set `API_KEY`
+to require authentication. When deploying, pull the published service image,
+restart it, and verify `/health` and a [sample upload](api.md#post-image2text).
+To roll back, restore the previous service image.
+
 ## Embedding connection
 
 - `EMBEDDING_BASE_URL`: OpenAI-compatible base URL; the client appends `/embeddings`
@@ -130,7 +152,7 @@ cleanup. The HTTP service retains this default; no deployment settings change.
 
 ## Other optional settings
 
-- `API_KEY`: protects incoming requests to `/chat`, `/hrag`, `/sentiment`, `/classify`, `/cybersec-classification`, `/title`, `/translate`, `/summarize`, `/ner`, `/ner-link`, `/link`, `/cluster`, `/entity-relation-extraction`, and `/graph-query-generation`
+- `API_KEY`: protects incoming requests to the task endpoints
 - `LLM_TIMEOUT`
 - `LLM_REASONING_PROFILE`: use `none`, `ministral`, or `gemma`
 - `LLM_STRIP_REASONING_OUTPUT`: strip `[THINK]...[/THINK]` blocks before parsing model output

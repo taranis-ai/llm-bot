@@ -53,6 +53,12 @@ HTTP request
 
 The optional incoming `API_KEY` protects only the LLM-backed POST routes. `/health`, `/info`, `/docs`, and `/openapi.yaml` stay public. The upstream `LLM_API_KEY` and lookup API key are separate credentials.
 
+`/image2text` reads a binary upload and verifies its MIME type, signature, and size
+before inference. Its route returns a generic provider error because upstream
+diagnostics can include the image. `LLMClient` translates an `ImageInput` to the
+selected provider's text and image parts. A caption repair keeps the image attached.
+The HTTP route and Python callers use `describe_image`. Batch callers use `prepare_image2text`.
+
 ## Upstream LLM Boundary
 
 `LLMClient` accepts provider-neutral system input, user input, and an optional Responses-style JSON Schema description. It is responsible for translating those into:
