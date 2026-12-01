@@ -892,7 +892,8 @@ paths:
         If the model output is still invalid after one repair attempt and
         CLUSTER_RECOVER_INVALID_OUTPUT is enabled (default), unknown IDs are
         dropped, duplicated stories stay in their first cluster, and missing
-        stories are returned as singleton clusters.
+        stories are returned as singleton clusters. If the repair request fails
+        or its output is unusable, the first output is patched instead.
 
         This endpoint can be protected with a Bearer token using the `API_KEY`
         environment variable.

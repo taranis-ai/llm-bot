@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from llm_bot.client import UpstreamLLMError
 from llm_bot.schemas import ClusterRequest, ClusterResponse
 from llm_bot.tasks.cluster import (
     build_cluster_messages,
@@ -192,6 +193,39 @@ async def test_cluster_recovery_fills_missing_story_ids_after_failed_repair():
         [f"s{story_id}" for story_id in cluster] for cluster in multi_clusters
     ]
     assert response.cluster_ids.event_clusters[-160:] == [[f"s{story_id}"] for story_id in range(65, 225)]
+
+
+class FailingRepairClient(StubLLMClient):
+    async def create_response(self, system_input: str, user_input: str, response_format=None):
+        response = await super().create_response(system_input, user_input, response_format)
+        if len(self.calls) == 2:
+            raise UpstreamLLMError("provider unavailable")
+        return response
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "client",
+    [
+        StubLLMClient([output([[1, 2]]), {"output_text": '{"cluster_ids": '}]),
+        StubLLMClient([output([[1, 2]]), {"output_text": '{"cluster_ids": {"event_clusters": "broken"}}'}]),
+        FailingRepairClient([output([[1, 2]]), None]),
+    ],
+    ids=["repair-invalid-json", "repair-schema-error", "repair-api-error"],
+)
+async def test_cluster_recovery_falls_back_to_initial_output(client):
+    response = await cluster_stories(stories(3), client=client)
+
+    assert len(client.calls) == 2
+    assert response.cluster_ids.event_clusters == [["s1", "s2"], ["s3"]]
+
+
+@pytest.mark.asyncio
+async def test_cluster_fails_when_initial_and_repair_outputs_are_unusable():
+    client = StubLLMClient([{"output_text": "not json"}, {"output_text": "still not json"}])
+
+    with pytest.raises(json.JSONDecodeError):
+        await cluster_stories(stories(3), client=client)
 
 
 @pytest.mark.asyncio

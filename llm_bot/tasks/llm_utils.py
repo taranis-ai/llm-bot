@@ -4,9 +4,10 @@ from copy import copy
 from dataclasses import dataclass
 from typing import Any
 
+from niquests.exceptions import RequestException
 from pydantic import ValidationError
 
-from llm_bot.client import LLMClient
+from llm_bot.client import LLMClient, UpstreamLLMError
 from llm_bot.config import Config
 from llm_bot.log import logger
 from llm_bot.reasoning import (
@@ -25,6 +26,10 @@ class MissingOutputTextError(RuntimeError):
     pass
 
 
+OUTPUT_ERRORS = (json.JSONDecodeError, ValidationError, InvalidLLMOutputError)
+REPAIR_REQUEST_ERRORS = (UpstreamLLMError, RequestException, json.JSONDecodeError)
+
+
 @dataclass(frozen=True)
 class LLMTask[T]:
     """A prepared task that can run immediately or be submitted to a batch API."""
@@ -35,6 +40,8 @@ class LLMTask[T]:
     response_format: dict[str, Any] | None
     parse_response: Callable[[dict[str, Any]], T]
     recover_response: Callable[[dict[str, Any]], T] | None = None
+    # Also recover from the initial output when the repair request fails or its output is unusable.
+    recover_initial_response: bool = False
     reasoning_effort: str | None = None
     thinking_budget_tokens: int | None = None
 
@@ -47,6 +54,7 @@ class LLMTask[T]:
             response_format=self.response_format,
             parse_response=self.parse_response,
             recover_response=self.recover_response,
+            recover_initial_response=self.recover_initial_response,
         )
 
     def build_request(self, client: LLMClient) -> dict[str, Any]:
@@ -158,6 +166,24 @@ def _build_repair_instructions(instructions: str, error: Exception) -> str:
     )
 
 
+def _recover_output[T](
+    recover_response: Callable[[dict[str, Any]], T],
+    candidates: list[tuple[str, dict[str, Any]]],
+    *,
+    task_name: str,
+    error: Exception,
+    recoverable_errors: tuple[type[Exception], ...],
+) -> T:
+    recovery_error: Exception | None = None
+    for attempt, response_data in candidates:
+        try:
+            return recover_response(response_data)
+        except recoverable_errors as candidate_error:
+            logger.warning("%s output recovery from %s response failed: %s", task_name, attempt, candidate_error)
+            recovery_error = candidate_error
+    raise error from recovery_error
+
+
 async def create_and_parse_response[T](
     *,
     client: LLMClient,
@@ -167,29 +193,50 @@ async def create_and_parse_response[T](
     response_format: dict[str, Any] | None,
     parse_response: Callable[[dict[str, Any]], T],
     recover_response: Callable[[dict[str, Any]], T] | None = None,
+    recover_initial_response: bool = False,
 ) -> T:
+    recover_initial = recover_response is not None and recover_initial_response
+    # Without initial-output recovery (NER), keep the historical error handling unchanged.
+    unusable_output_errors = (*OUTPUT_ERRORS, MissingOutputTextError) if recover_initial else OUTPUT_ERRORS
     system_input = apply_reasoning_profile(system_input)
     response_data = await client.create_response(system_input, user_input, response_format)
     _log_response_payload(task_name, response_data)
     try:
         return parse_response(response_data)
-    except (json.JSONDecodeError, ValidationError, InvalidLLMOutputError) as error:
+    except OUTPUT_ERRORS as error:
         invalid_output_text = get_output_text(response_data)
         logger.warning("Invalid %s output, retrying once: %s", task_name, error)
-        repair_response_data = await client.create_response(
-            _build_repair_instructions(system_input, error),
-            _build_repair_input(user_input, invalid_output_text, error),
-            response_format,
-        )
+        try:
+            repair_response_data = await client.create_response(
+                _build_repair_instructions(system_input, error),
+                _build_repair_input(user_input, invalid_output_text, error),
+                response_format,
+            )
+        except REPAIR_REQUEST_ERRORS as repair_request_error:
+            if not recover_initial:
+                raise
+            logger.warning("%s repair request failed, recovering initial output: %s", task_name, repair_request_error)
+            return _recover_output(
+                recover_response,
+                [("initial", response_data)],
+                task_name=task_name,
+                error=repair_request_error,
+                recoverable_errors=unusable_output_errors,
+            )
         _log_response_payload(task_name, repair_response_data, attempt="repair")
         try:
             return parse_response(repair_response_data)
-        except (json.JSONDecodeError, ValidationError, InvalidLLMOutputError) as repair_error:
+        except unusable_output_errors as repair_error:
             if recover_response is None:
                 raise
             logger.warning("Invalid %s repair output, attempting recovery: %s", task_name, repair_error)
-            try:
-                return recover_response(repair_response_data)
-            except (json.JSONDecodeError, ValidationError, InvalidLLMOutputError) as recovery_error:
-                logger.warning("%s output recovery failed: %s", task_name, recovery_error)
-                raise repair_error from recovery_error
+            candidates = [("repair", repair_response_data)]
+            if recover_initial:
+                candidates.append(("initial", response_data))
+            return _recover_output(
+                recover_response,
+                candidates,
+                task_name=task_name,
+                error=repair_error,
+                recoverable_errors=unusable_output_errors,
+            )

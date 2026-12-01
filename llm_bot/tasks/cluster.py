@@ -200,6 +200,7 @@ def prepare_cluster(request: ClusterRequest) -> LLMTask[ClusterResponse]:
             if Config.CLUSTER_RECOVER_INVALID_OUTPUT
             else None
         ),
+        recover_initial_response=Config.CLUSTER_RECOVER_INVALID_OUTPUT,
     )
 
 
