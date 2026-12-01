@@ -8,6 +8,7 @@ classifiers = [
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Security",
 ]
 requires-python = ">=3.13"
@@ -17,9 +18,6 @@ dependencies = [
     "pydantic-settings",
 ]
 dynamic = ["version"]
-
-[project.entry-points."taranis.image2text"]
-describe = "llm_bot.image2text_adapter:describe"
 
 [project.urls]
 Repository = "https://github.com/taranis-ai/llm-bot"
@@ -33,7 +31,7 @@ server = [
     "quart>=0.20.0",
 ]
 dev = [
-    "pre-commit>=4.6.2",
+    "pre-commit",
     "pytest",
     "pytest-asyncio",
     "python-dotenv",
@@ -71,3 +69,4 @@ filterwarnings = [
     "error:Field name .* shadows an attribute:UserWarning",
 ]
 asyncio_mode = "auto"
+
