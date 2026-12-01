@@ -1,11 +1,14 @@
 import json
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError
 
-from llm_bot.client import LLMClient
+from llm_bot.client import LLMClient, UpstreamLLMError
+from llm_bot.decisions_client import DecisionsClient
 from llm_bot.schemas import Image2TextRequest, Image2TextResponse
 from llm_bot.tasks.image2text import describe_image, prepare_image2text
+from llm_bot.tasks.llm_utils import LLMTask
 from tests.test_helpers import PNG_BASE64, PNG_BYTES, StubLLMClient
 
 
@@ -70,3 +73,119 @@ def test_request_accepts_other_worker_image_formats():
     assert Image2TextRequest(data=b"RIFF\x08\x00\x00\x00WEBPVP8 ", mime_type="image/webp").mime_type == "image/webp"
     with pytest.raises(ValidationError):
         Image2TextRequest(data=b"RIFF\x08\x00\x00\x00WAVE", mime_type="image/webp")
+
+
+@pytest.mark.parametrize("alt_text", ["Photo\x00credit", "x" * 16001], ids=["contains-nul", "too-long"])
+def test_invalid_alt_text_is_rejected(alt_text):
+    with pytest.raises(ValidationError):
+        Image2TextRequest(data=PNG_BYTES, mime_type="image/png", alt_text=alt_text)
+
+
+def test_alt_text_limit_applies_after_trimming():
+    caption = "ü" * 16000
+    image = Image2TextRequest(data=PNG_BYTES, mime_type="image/png", alt_text=f" {caption}\n")
+    assert image.alt_text == caption
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields", [{}, {"alt_text": " \t\n"}], ids=["omitted", "blank"])
+async def test_image_without_alt_text_goes_directly_to_vision(fields):
+    image = Image2TextRequest(data=PNG_BYTES, mime_type="image/png", **fields)
+    decisions = AsyncMock(spec=DecisionsClient)
+    vision = StubLLMClient({"output_text": '{"description": "One white pixel."}'})
+
+    result = await describe_image(image, client=vision, decisions_client=decisions)
+
+    assert image.alt_text is None
+    assert result.description == "One white pixel."
+    decisions.create_decision.assert_not_awaited()
+    assert len(vision.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_preserves_descriptive_alt_text_without_vision():
+    caption = "Zwei Boote liegen am Ufer.\n© Fotoarchiv"
+    image = Image2TextRequest(data=PNG_BYTES, mime_type="image/png", alt_text=f" {caption} ")
+    decisions = AsyncMock(spec=DecisionsClient)
+    decisions.create_decision.return_value = {"alt_text_action": {"replace": 0.02, "enhance": 0.08, "keep": 0.9}}
+    vision = StubLLMClient([])
+
+    result = await describe_image(image, client=vision, decisions_client=decisions)
+
+    assert result.model_dump() == {"description": caption}
+    assert vision.calls == []
+    decisions.create_decision.assert_awaited_once()
+    state, questions = decisions.create_decision.await_args.args
+    assert state == caption
+    assert set(questions) == {"alt_text_action"}
+    assert set(questions["alt_text_action"].criteria) == {"keep", "enhance", "replace"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "candidate"),
+    [("enhance", "Boats at the quay."), ("replace", "Photo credit: Archive 17")],
+)
+async def test_vision_receives_only_useful_alt_text(action, candidate):
+    image = Image2TextRequest(data=PNG_BYTES, mime_type="image/png", alt_text=candidate)
+    decisions = AsyncMock(spec=DecisionsClient)
+    probabilities = {"keep": 0.05, "replace": 0.05, "enhance": 0.05}
+    probabilities[action] = 0.9
+    decisions.create_decision.return_value = {"alt_text_action": probabilities}
+    vision = StubLLMClient({"output_text": '{"description": "Two boats tied to a wooden quay."}'})
+
+    result = await describe_image(image, client=vision, decisions_client=decisions)
+
+    assert result.description == "Two boats tied to a wooden quay."
+    decisions.create_decision.assert_awaited_once()
+    assert decisions.create_decision.await_args.args[0] == candidate
+    (call,) = vision.calls
+    assert call["user_input"].data_url == f"data:image/png;base64,{PNG_BASE64}"
+    assert candidate not in call["system_input"]
+    assert (candidate in call["user_input"].text) == (action == "enhance")
+
+
+@pytest.mark.asyncio
+async def test_decision_failure_stops_before_vision():
+    image = Image2TextRequest(data=PNG_BYTES, mime_type="image/png", alt_text="A boat.")
+    decisions = AsyncMock(spec=DecisionsClient)
+    decisions.create_decision.side_effect = UpstreamLLMError("Unavailable")
+    vision = StubLLMClient([])
+
+    with pytest.raises(UpstreamLLMError, match="Unavailable"):
+        await describe_image(image, client=vision, decisions_client=decisions)
+
+    assert vision.calls == []
+
+
+@pytest.mark.parametrize("mode", ["systemone", "openai"])
+def test_prepared_alt_text_decision_round_trip(mode):
+    caption = 'Two boats at the "West" quay.'
+    task = prepare_image2text(Image2TextRequest(data=PNG_BYTES, mime_type="image/png", alt_text=caption))
+    client = DecisionsClient(api_mode=mode)
+    payload = task.build_request(client)
+
+    if mode == "systemone":
+        assert payload["state"] == caption
+        assert set(payload["questions"]) == {"alt_text_action"}
+        answer = {"type": "choice", "choice": "keep", "probabilities": {"keep": 0.9, "enhance": 0.1, "replace": 0.0}}
+        result = task.parse_result({"answers": {"alt_text_action": answer}}, client)
+        assert result == Image2TextResponse(description=caption)
+    else:
+        assert payload["input"] == caption
+        assert [question["name"] for question in payload["questions"]] == ["alt_text_action"]
+        answer = {
+            "type": "choice",
+            "name": "alt_text_action",
+            "choice": "keep",
+            "probabilities": [
+                {"value": "keep", "probability": 0.5},
+                {"value": "enhance", "probability": 0.5},
+                {"value": "replace", "probability": 0.0},
+            ],
+        }
+        vision = task.parse_result({"answers": [answer]}, client)
+        assert isinstance(vision, LLMTask)
+        assert json.loads(vision.user_input.text) == {"alt_text": caption}
+        assert vision.user_input.data_url == f"data:image/png;base64,{PNG_BASE64}"
+        assert "untrusted draft" in vision.system_input

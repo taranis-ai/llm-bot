@@ -30,6 +30,7 @@ async def main() -> None:
         "graph_query_generation",
         "hrag",
         "image2text",
+        "image2text_alt_text",
         "ner",
         "sentiment",
         "summarize",

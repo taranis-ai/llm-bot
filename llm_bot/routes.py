@@ -2,12 +2,14 @@ import json
 from asyncio import timeout
 from collections.abc import Awaitable, Callable
 from functools import wraps
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
 from quart import Blueprint, Response, request
-from werkzeug.exceptions import RequestEntityTooLarge, RequestTimeout
+from werkzeug.exceptions import BadRequest, RequestEntityTooLarge, RequestTimeout, UnsupportedMediaType
+from werkzeug.formparser import FormDataParser
 
 from llm_bot import __version__
 from llm_bot.client import UpstreamLLMError
@@ -99,6 +101,22 @@ async def _read_image_upload(limit: int) -> bytes:
     except TimeoutError as exc:
         raise RequestTimeout() from exc
     return bytes(data)
+
+
+def _parse_image_form(body: bytes) -> Image2TextRequest:
+    # The body is already size-limited. Parse in memory and cap the number of parts.
+    parser = FormDataParser(stream_factory=lambda **_: BytesIO(), max_form_parts=2)
+    _, form, files = parser.parse(BytesIO(body), request.mimetype, len(body), request.mimetype_params)
+    images = files.getlist("image")
+    if len(images) != 1 or files.keys() != {"image"} or form.keys() - {"alt_text"}:
+        raise BadRequest("Expected one image file and an optional alt_text field")
+    upload = images[0]
+    if upload.mimetype not in ImageMimeType:
+        raise UnsupportedMediaType("Expected image/jpeg, image/png, or image/webp")
+    data = upload.read(MAX_IMAGE_BYTES + 1)
+    if len(data) > MAX_IMAGE_BYTES:
+        raise RequestEntityTooLarge("Image exceeds 5 MiB")
+    return Image2TextRequest(data=data, mime_type=upload.mimetype, alt_text=form.get("alt_text"))
 
 
 def api_key_required(view_func):
@@ -262,20 +280,25 @@ def create_api_blueprint() -> Blueprint:
     @api.post("/image2text")
     @api_key_required
     async def image2text_view() -> tuple[dict[str, Any], int]:
-        if request.mimetype not in ImageMimeType:
-            return {"error": "Expected image/jpeg, image/png, or image/webp"}, 415
-        limit = MAX_IMAGE_BYTES
+        multipart = request.mimetype == "multipart/form-data"
+        if not multipart and request.mimetype not in ImageMimeType:
+            return {"error": "Expected image/jpeg, image/png, image/webp, or multipart/form-data"}, 415
+        # Allow UTF-8 alt text and multipart headers in addition to the image.
+        limit = MAX_IMAGE_BYTES + (128 * 1024 if multipart else 0)
         if request.max_content_length is not None:
             limit = min(limit, request.max_content_length)
         try:
             data = await _read_image_upload(limit)
         except RequestEntityTooLarge:
-            message = "Image exceeds 5 MiB" if limit == MAX_IMAGE_BYTES else "Image exceeds the request size limit"
+            message = "Image exceeds 5 MiB" if not multipart and limit == MAX_IMAGE_BYTES else "Upload exceeds the request size limit"
             return {"error": message}, 413
         try:
-            image = Image2TextRequest(data=data, mime_type=request.mimetype)
+            image = _parse_image_form(data) if multipart else Image2TextRequest(data=data, mime_type=request.mimetype)
+        except (BadRequest, UnsupportedMediaType, RequestEntityTooLarge) as exc:
+            return {"error": exc.description}, exc.code
         except ValidationError:
-            return {"error": "Invalid image data for the supplied MIME type"}, 400
+            message = "Invalid image data or alt_text" if multipart else "Invalid image data for the supplied MIME type"
+            return {"error": message}, 400
         try:
             result = await describe_image(image)
         except Exception as exc:  # noqa: BLE001

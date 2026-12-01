@@ -1,8 +1,11 @@
 import json
 from asyncio import wait_for
+from io import BytesIO
 from unittest.mock import AsyncMock
 
 import pytest
+from werkzeug.datastructures import FileStorage
+from werkzeug.test import encode_multipart
 
 from llm_bot.client import UpstreamLLMError
 from llm_bot.schemas import (
@@ -11,6 +14,7 @@ from llm_bot.schemas import (
     EntityRelationshipExtractionResponse,
     GraphQueryGenerationResponse,
     HragResponse,
+    Image2TextResponse,
     LinkedNerResponse,
     NerResponse,
     SentimentResponse,
@@ -161,15 +165,83 @@ async def test_image2text_endpoint(app, monkeypatch):
     assert await response.get_json() == {"error": "Failed to describe image"}
 
 
-async def test_image2text_rejects_chunked_upload_before_end(app, monkeypatch):
+async def test_image2text_multipart_forwards_image_and_alt_text(app, monkeypatch):
+    monkeypatch.setattr("llm_bot.routes.Config.API_KEY", "")
+    description = "📷" * 16_000
+    data = PNG_BYTES.ljust(MAX_IMAGE_BYTES, b"x")
+    describe = AsyncMock(return_value=Image2TextResponse(description=description))
+    monkeypatch.setattr("llm_bot.routes.describe_image", describe)
+    boundary, body = encode_multipart(
+        {"image": FileStorage(BytesIO(data), filename="image.png", content_type="image/png"), "alt_text": description}
+    )
+    response = await app.test_client().post("/image2text", data=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+
+    assert response.status_code == 200
+    assert await response.get_json() == {"description": description}
+    (image,) = describe.await_args.args
+    assert (image.data, image.mime_type, image.alt_text) == (data, "image/png", description)
+
+
+async def test_image2text_multipart_decision_failures_are_private(app, monkeypatch):
+    monkeypatch.setattr("llm_bot.routes.Config.API_KEY", "")
+    monkeypatch.setattr("llm_bot.routes.Config.DECISIONS_URL", "")
+    vision = AsyncMock()
+    monkeypatch.setattr("llm_bot.client.LLMClient.create_response", vision)
+    boundary, body = encode_multipart(
+        {"image": FileStorage(BytesIO(PNG_BYTES), filename="pixel.png", content_type="image/png"), "alt_text": "private alt text"}
+    )
+    headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+    client = app.test_client()
+    missing_url = await client.post("/image2text", data=body, headers=headers)
+    decisions = AsyncMock(side_effect=UpstreamLLMError("provider echoed private alt text"))
+    monkeypatch.setattr("llm_bot.decisions_client.DecisionsClient.create_decision", decisions)
+    provider_error = await client.post("/image2text", data=body, headers=headers)
+
+    for response in (missing_url, provider_error):
+        assert response.status_code == 502
+        assert await response.get_json() == {"error": "Failed to describe image"}
+    decisions.assert_awaited_once()
+    vision.assert_not_awaited()
+
+
+async def test_image2text_rejects_invalid_multipart_before_inference(app, monkeypatch):
+    monkeypatch.setattr("llm_bot.routes.Config.API_KEY", "")
+    describe = AsyncMock()
+    monkeypatch.setattr("llm_bot.routes.describe_image", describe)
+
+    def file(data=PNG_BYTES, mime_type="image/png"):
+        return FileStorage(BytesIO(data), filename="image", content_type=mime_type)
+
+    for fields, status in (
+        ({"alt_text": "A boat"}, 400),
+        ({"image": "not a file"}, 400),
+        ({"image": [file(), file()]}, 400),
+        ({"image": file(), "unknown": "field"}, 400),
+        ({"image": file(), "alt_text": ["one", "two"]}, 413),
+        ({"image": file(), "alt_text": "private-alt-text\x00"}, 400),
+        ({"image": file(b"bad signature")}, 400),
+        ({"image": file(mime_type="image/svg+xml")}, 415),
+        ({"image": file(PNG_BYTES.ljust(MAX_IMAGE_BYTES + 1, b"x"))}, 413),
+    ):
+        boundary, body = encode_multipart(fields)
+        response = await app.test_client().post(
+            "/image2text", data=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}
+        )
+        assert response.status_code == status
+        assert "private-alt-text" not in await response.get_data(as_text=True)
+    describe.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("mime_type", "overhead"), [("image/png", 0), ("multipart/form-data; boundary=x", 128 * 1024)])
+async def test_image2text_rejects_chunked_upload_before_end(app, monkeypatch, mime_type, overhead):
     monkeypatch.setattr("llm_bot.routes.Config.API_KEY", "")
     monkeypatch.setattr("llm_bot.routes.MAX_IMAGE_BYTES", len(PNG_BYTES))
     describe = AsyncMock()
     monkeypatch.setattr("llm_bot.routes.describe_image", describe)
 
-    async with app.test_client().request("/image2text", method="POST", headers={"Content-Type": "image/png"}) as upload:
+    async with app.test_client().request("/image2text", method="POST", headers={"Content-Type": mime_type}) as upload:
         await upload.send(PNG_BYTES)
-        await upload.send(b"x")
+        await upload.send(b"x" * (overhead + 1))
         # A streaming client can receive the rejection before it finishes sending the body.
         await wait_for(upload.receive(), timeout=2)
         assert upload.status_code == 413

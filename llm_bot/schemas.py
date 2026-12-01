@@ -96,6 +96,14 @@ class Image2TextRequest(BaseModel):
 
     data: bytes = Field(strict=True, min_length=1, max_length=MAX_IMAGE_BYTES, repr=False)
     mime_type: ImageMimeType
+    alt_text: str | None = Field(default=None, strict=True, max_length=MAX_DESCRIPTION_LENGTH, pattern=r"^[^\x00]+$", repr=False)
+
+    @field_validator("alt_text", mode="before")
+    @classmethod
+    def normalize_alt_text(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
 
     @model_validator(mode="after")
     def check_image_signature(self) -> Self:

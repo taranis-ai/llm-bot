@@ -104,10 +104,9 @@ of the evidence IDs supplied in the request.
 
 ## `POST /image2text`
 
-Send one JPEG, PNG, or WebP image as the raw request body, up to 5 MiB.
-The service enforces the limit as it reads the upload, including when the client omits `Content-Length`.
-Set `Content-Type` to match the image. If the service has an `API_KEY`,
-include its bearer token.
+Send one JPEG, PNG, or WebP image up to 5 MiB. For an image alone, use the
+raw request body with its matching `Content-Type`. Include the bearer token if
+the service has an `API_KEY`.
 
 ```bash
 curl --fail-with-body http://localhost:5500/image2text \
@@ -115,17 +114,45 @@ curl --fail-with-body http://localhost:5500/image2text \
   -H 'Content-Type: image/png' --data-binary @chart.png
 ```
 
+To review existing alt text, send a `multipart/form-data` request with an
+`image` file and an optional `alt_text` field. Set the image part's MIME type.
+
+```bash
+curl --fail-with-body http://localhost:5500/image2text \
+  -H "Authorization: Bearer $API_KEY" \
+  -F 'image=@chart.png;type=image/png' \
+  --form-string 'alt_text=A line chart shows monthly rainfall rising from March to May.'
+```
+
+The decision model sees only the nonblank alt text. A sufficiently descriptive
+caption keeps its wording and skips the vision call, so a well-written caption
+for the wrong image can pass. For a useful
+but incomplete caption, the vision model sees both the text and the image and
+refines the description using visible details. A credit such as `Photo: A. Rivera`,
+a filename, or other text without visual detail is discarded before the vision
+model captions the image. Missing or whitespace-only alt text goes directly to vision.
+
+Both upload formats return the same response shape.
+
 ```json
 {"description": "A line chart shows monthly rainfall rising from March to May."}
 ```
 
-The caption is trimmed, contains 1–16,000 characters, and excludes NUL.
-An empty body or mismatched file signature returns `400`, a body over the size
-limit returns `413`, and an unsupported MIME type returns `415`. Provider
-failures and invalid captions after one repair attempt return `502`.
+The service trims surrounding whitespace from alt text and captions. Both have
+a 16,000-character limit after trimming and exclude NUL. The returned caption
+contains at least one character. The multipart body limit is 5 MiB plus 128 KiB
+for fields and encoding overhead. The service enforces the body limit while reading
+the upload, even without `Content-Length`. A lower application request limit takes precedence.
 
-Python callers can pass `Image2TextRequest(data=image_bytes, mime_type="image/png")`
-to the async `llm_bot.tasks.image2text.describe_image` function.
+An empty image, mismatched file signature, malformed form, or invalid alt text
+returns `400`. Oversized uploads and forms with more than two parts return `413`. Unsupported image types return
+`415`. Nonblank alt text requires `DECISIONS_URL`. Missing decisions configuration,
+a failed decision, a vision provider error, or an invalid caption after repair
+returns `502`.
+
+Python callers can set `alt_text` on `Image2TextRequest(data=image_bytes, mime_type="image/png", alt_text=caption)`
+and pass the request to `await describe_image(request)` from `llm_bot.tasks.image2text`.
+Use `client=` to inject the vision client and `decisions_client=` for the decision model.
 For the Taranis Image2Text bot, select the captioning provider in
 [bot settings](configuration.md#image-captioning).
 

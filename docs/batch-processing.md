@@ -71,6 +71,34 @@ to prepare one task per image. Its `build_request(client)` includes the image
 as a base64 data URL in the selected provider format. Account for this encoded
 size in the provider's batch upload limit.
 
+When the request includes nonblank `alt_text`, the first prepared task is a
+text-only `DecisionsTask`. Run it with the decisions client before queuing the
+image. A keep decision returns the final caption immediately. Enhance and
+replace decisions return a vision task ready for the usual batch workflow.
+
+```python
+from llm_bot.client import LLMClient
+from llm_bot.decisions_client import DecisionsClient
+from llm_bot.schemas import Image2TextRequest, Image2TextResponse
+from llm_bot.tasks.decision_utils import DecisionsTask
+from llm_bot.tasks.image2text import prepare_image2text
+
+request = Image2TextRequest(data=image_bytes, mime_type="image/png", alt_text=existing_alt_text)
+task = prepare_image2text(request)
+if isinstance(task, DecisionsTask):
+    task = await task.run(DecisionsClient())
+
+if isinstance(task, Image2TextResponse):
+    caption = task.description
+else:
+    vision_client = LLMClient()
+    body = task.build_request(vision_client)
+    # Queue body for vision inference, then parse the result with this task.
+```
+
+For a separately submitted decision, `parse_result(decision_body, decisions_client)`
+on the original decisions task returns the same caption or vision task as `run()`.
+
 ## NER for multiple stories
 
 For 20 Taranis stories, prepare **one NER task per story** and submit all 20

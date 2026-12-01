@@ -79,6 +79,7 @@ Use small fake clients from `tests/test_helpers.py` where suitable. Assert the s
 - Cluster output must include every input story exactly once, use no unknown or duplicate IDs, and provide exactly one reason for every non-singleton cluster. Only the validated cluster IDs and message are public in the final response.
 - Summary text is truncated to `SUMMARY_MAX_OUTPUT_CHARS` after parsing. Title generation only instructs the model to honor `max_chars`; it does not truncate its response.
 - Explicit output language wins; otherwise title and summary use the majority news-item language, with first-seen order breaking ties, then fall back to the input language.
+- Image caption review sends only the existing alt text to the decision model. Keep skips the vision call, enhance includes the text as untrusted context for vision, and replace sends only the image and standard caption instructions.
 
 ## Preparing tasks for batch processing
 
@@ -92,6 +93,10 @@ profile as immediate execution;
 `parse_result(body, client)` normalizes a provider result and applies the task's
 validation. Batch callers own submission, polling, and correlation of results.
 Invalid batch output raises without issuing a synchronous repair request.
+
+`prepare_image2text()` returns a vision task for an image alone or a decisions task
+when the image has nonblank alt text. Parsing that decision yields the final caption
+or a vision task for the caller to submit. See [image caption batches](../batch-processing.md#image-captions).
 
 Explicit task reasoning settings override the client's defaults during batch
 serialization without changing the client; unset settings retain its defaults.
