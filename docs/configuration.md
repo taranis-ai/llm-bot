@@ -33,19 +33,6 @@ to require authentication. When deploying, pull the published service image,
 restart it, and verify `/health` and a [sample upload](api.md#post-image2text).
 To roll back, restore the previous service image.
 
-### Image2Text worker adapter
-
-For callers that discover `describe` in the `taranis.image2text` entry-point
-group, the package includes a synchronous HTTP adapter. Install a build of
-`taranis-llm-bot[inference]` that includes the adapter and set these variables
-in the calling process.
-
-| Adapter setting | Value |
-| --- | --- |
-| `IMAGE2TEXT_URL` | Full llm-bot endpoint, e.g. `https://llm-bot.internal/image2text` |
-| `IMAGE2TEXT_API_KEY` | The llm-bot service's incoming `API_KEY`, if enabled |
-| `IMAGE2TEXT_TIMEOUT` | HTTP timeout in seconds, default 250 to allow for one model repair with the default provider timeout |
-
 ## Embedding connection
 
 - `EMBEDDING_BASE_URL`: OpenAI-compatible base URL; the client appends `/embeddings`

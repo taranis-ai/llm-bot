@@ -2,12 +2,15 @@
 
 import asyncio
 import sys
-from importlib.metadata import entry_points, version
+from base64 import b64decode
+from importlib.metadata import version
 from importlib.resources import files
 from importlib.util import find_spec
 from unittest.mock import AsyncMock
 
 from llm_bot import __version__
+from llm_bot.schemas import Image2TextRequest
+from llm_bot.tasks.image2text import describe_image
 
 
 async def main() -> None:
@@ -17,8 +20,6 @@ async def main() -> None:
         assert __version__ == arguments[0], (__version__, arguments[0])
 
     prompts = files("llm_bot").joinpath("prompts")
-    adapters = entry_points(group="taranis.image2text", name="describe")
-    assert len(adapters) == 1 and callable(adapters["describe"].load())
     assert files("llm_bot").joinpath("py.typed").is_file()
     for name in (
         "chat",
@@ -36,6 +37,12 @@ async def main() -> None:
         "translate",
     ):
         assert prompts.joinpath(f"{name}.txt").read_text(encoding="utf-8").strip()
+
+    png = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==")
+    vision_client = AsyncMock()
+    vision_client.create_response.return_value = {"output_text": '{"description":"One white pixel."}'}
+    caption = await describe_image(Image2TextRequest(data=png, mime_type="image/png"), client=vision_client)
+    assert caption.description == "One white pixel."
 
     if find_spec("niquests") is None:
         from llm_bot.embedding_client import EmbeddingClient

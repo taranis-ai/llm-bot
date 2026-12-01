@@ -43,6 +43,8 @@ asyncio.run(main())
 In an existing async application, use `await summarize(...)` directly. Other
 tasks follow the same pattern: request models in `llm_bot.schemas`, async functions
 in `llm_bot.tasks` (for example, `ner.extract_entities` and `translate.translate_text`).
+For image captions, pass an `Image2TextRequest` to `await describe_image(request)`.
+Import `describe_image` and its batch counterpart `prepare_image2text` from `llm_bot.tasks.image2text`.
 Generative tasks accept an optional `client=LLMClient(...)` to override the connection;
 import it from `llm_bot.client`. Inputs and outputs are Pydantic models, and errors
 propagate to the caller. Linking also needs the `LOOKUP_*` configuration. Cybersecurity classification uses the independent `DECISIONS_*`
