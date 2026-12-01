@@ -961,6 +961,10 @@ paths:
         fields are ignored. Summaries may be omitted, null, or empty and are
         truncated to CLUSTER_MAX_CONTENT_CHARS_PER_STORY (default: 800 characters)
         before being sent to the model. Returned clusters use the original IDs.
+        If the model output is still invalid after one repair attempt and
+        CLUSTER_RECOVER_INVALID_OUTPUT is enabled (default), unknown IDs are
+        dropped, duplicated stories stay in their first cluster, and missing
+        stories are returned as singleton clusters.
 
         This endpoint can be protected with a Bearer token using the `API_KEY`
         environment variable.

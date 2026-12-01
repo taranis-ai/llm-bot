@@ -525,31 +525,18 @@ class ClusterIds(BaseModel):
     event_clusters: list[list[str]] = Field(min_length=1)
 
 
-class ClusterReason(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    story_ids: list[str] = Field(min_length=2)
-    reason: str = Field(min_length=1)
-
-
 class LLMClusterIds(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     event_clusters: list[list[int]] = Field(min_length=1)
 
 
-class LLMClusterReason(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    story_ids: list[int] = Field(min_length=2)
-    reason: str = Field(min_length=1)
-
-
 class LLMClusterResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     cluster_ids: LLMClusterIds
-    cluster_reasons: list[LLMClusterReason]
+    # Requested from the model but discarded; malformed, missing, or extra reasons must not fail a run.
+    cluster_reasons: list[Any] = Field(default_factory=list)
     message: str = Field(min_length=1)
 
 

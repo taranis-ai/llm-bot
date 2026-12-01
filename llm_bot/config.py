@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     SUMMARY_MAX_OUTPUT_CHARS: int = 1000
     NER_ENTITY_TYPES: str = "PER,ORG,GPE,PRODUCT,EVENT,GROUP,MALWARE,TOOL,TACTIC,TECHNIQUE,SECTOR,INDICATOR"
     CLUSTER_MAX_CONTENT_CHARS_PER_STORY: int = 800
+    CLUSTER_RECOVER_INVALID_OUTPUT: bool = True
 
     @property
     def ner_entity_types(self) -> list[str]:
