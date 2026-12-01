@@ -18,6 +18,7 @@ def test_image2text_provider_payload_and_result(mode):
     caption = '{"description":"One white pixel."}'
     if mode == "responses":
         messages = payload["input"]
+        response_format = payload["text"]["format"]
         assert messages[1]["content"] == [
             {"type": "input_text", "text": "Describe this image."},
             {"type": "input_image", "image_url": image_url},
@@ -25,12 +26,20 @@ def test_image2text_provider_payload_and_result(mode):
         result = {"output": [{"type": "message", "content": [{"type": "output_text", "text": caption}]}]}
     else:
         messages = payload["messages"]
+        response_format = payload["response_format"]["json_schema"]
         assert messages[1]["content"] == [
             {"type": "text", "text": "Describe this image."},
             {"type": "image_url", "image_url": {"url": image_url}},
         ]
         result = {"choices": [{"message": {"content": caption}}]}
     assert "legible" in messages[0]["content"]
+    assert response_format["strict"] is True
+    assert response_format["schema"] == {
+        "type": "object",
+        "properties": {"description": {"type": "string"}},
+        "required": ["description"],
+        "additionalProperties": False,
+    }
     assert payload["model"] == "vision"
     assert task.parse_result(result, client).description == "One white pixel."
 

@@ -27,7 +27,12 @@ def prepare_image2text(request: Image2TextRequest) -> LLMTask[Image2TextResponse
             "type": "json_schema",
             "name": "image2text_response",
             "strict": True,
-            "schema": Image2TextResponse.model_json_schema(),
+            "schema": {
+                "type": "object",
+                "properties": {"description": {"type": "string"}},
+                "required": ["description"],
+                "additionalProperties": False,
+            },
         },
         parse_response=parse_image2text_response,
     )

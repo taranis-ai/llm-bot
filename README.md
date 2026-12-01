@@ -81,7 +81,7 @@ Configure the following values in `.env`:
 
 See [Configuration](docs/configuration.md) for optional settings.
 
-`POST /image2text` captions JPEG, PNG, and WebP images using a vision-capable
+`POST /image2text` accepts JPEG, PNG, and WebP uploads up to 5 MiB and captions them with a vision-capable
 `LLM_MODEL`. The Taranis Image2Text bot can use this Python library with its
 configured vision endpoint or send images to AIT Media Intelligence (Media Miner).
 See the [bot settings](docs/configuration.md#image-captioning) and [HTTP upload example](docs/api.md#post-image2text).

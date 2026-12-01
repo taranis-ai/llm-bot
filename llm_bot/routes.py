@@ -1,4 +1,5 @@
 import json
+from asyncio import timeout
 from collections.abc import Awaitable, Callable
 from functools import wraps
 from pathlib import Path
@@ -6,7 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 from quart import Blueprint, Response, request
-from werkzeug.exceptions import RequestEntityTooLarge
+from werkzeug.exceptions import RequestEntityTooLarge, RequestTimeout
 
 from llm_bot import __version__
 from llm_bot.client import UpstreamLLMError
@@ -82,6 +83,22 @@ SWAGGER_UI_HTML = """<!doctype html>
 def _load_openapi_spec_text() -> str:
     spec_text = OPENAPI_PATH.read_text(encoding="utf-8")
     return spec_text.replace("version: 0.0.0", f"version: {__version__}", 1)
+
+
+async def _read_image_upload(limit: int) -> bytes:
+    if request.content_length is not None and request.content_length > limit:
+        raise RequestEntityTooLarge()
+
+    data = bytearray()
+    try:
+        async with timeout(request.body_timeout):
+            async for chunk in request.body:
+                if len(data) + len(chunk) > limit:
+                    raise RequestEntityTooLarge()
+                data.extend(chunk)
+    except TimeoutError as exc:
+        raise RequestTimeout() from exc
+    return bytes(data)
 
 
 def api_key_required(view_func):
@@ -247,14 +264,14 @@ def create_api_blueprint() -> Blueprint:
     async def image2text_view() -> tuple[dict[str, Any], int]:
         if request.mimetype not in ImageMimeType:
             return {"error": "Expected image/jpeg, image/png, or image/webp"}, 415
-        if request.content_length is not None and request.content_length > MAX_IMAGE_BYTES:
-            return {"error": "Image exceeds 5 MiB"}, 413
+        limit = MAX_IMAGE_BYTES
+        if request.max_content_length is not None:
+            limit = min(limit, request.max_content_length)
         try:
-            data = await request.get_data(cache=False)
+            data = await _read_image_upload(limit)
         except RequestEntityTooLarge:
-            return {"error": "Image exceeds the request size limit"}, 413
-        if len(data) > MAX_IMAGE_BYTES:
-            return {"error": "Image exceeds 5 MiB"}, 413
+            message = "Image exceeds 5 MiB" if limit == MAX_IMAGE_BYTES else "Image exceeds the request size limit"
+            return {"error": message}, 413
         try:
             image = Image2TextRequest(data=data, mime_type=request.mimetype)
         except ValidationError:

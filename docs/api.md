@@ -105,6 +105,7 @@ of the evidence IDs supplied in the request.
 ## `POST /image2text`
 
 Send one JPEG, PNG, or WebP image as the raw request body, up to 5 MiB.
+The service enforces the limit as it reads the upload, including when the client omits `Content-Length`.
 Set `Content-Type` to match the image. If the service has an `API_KEY`,
 include its bearer token.
 

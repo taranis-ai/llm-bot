@@ -28,6 +28,7 @@ Run the bot on an image that lacks a description and check the caption in Assess
 
 For clients calling **`POST /image2text`**, configure the service's `LLM_*` connection with a
 vision-capable model that supports image input and structured JSON output.
+The provider schema requires one `description` string. The service validates caption length and rejects NUL characters locally.
 Both `responses` and `chat_completions` support inline images. Set `API_KEY`
 to require authentication. When deploying, pull the published service image,
 restart it, and verify `/health` and a [sample upload](api.md#post-image2text).

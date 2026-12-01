@@ -1,4 +1,5 @@
 import json
+from asyncio import wait_for
 from unittest.mock import AsyncMock
 
 import pytest
@@ -158,6 +159,21 @@ async def test_image2text_endpoint(app, monkeypatch):
     response = await client.post("/image2text", data=png, headers=headers)
     assert response.status_code == 502
     assert await response.get_json() == {"error": "Failed to describe image"}
+
+
+async def test_image2text_rejects_chunked_upload_before_end(app, monkeypatch):
+    monkeypatch.setattr("llm_bot.routes.Config.API_KEY", "")
+    monkeypatch.setattr("llm_bot.routes.MAX_IMAGE_BYTES", len(PNG_BYTES))
+    describe = AsyncMock()
+    monkeypatch.setattr("llm_bot.routes.describe_image", describe)
+
+    async with app.test_client().request("/image2text", method="POST", headers={"Content-Type": "image/png"}) as upload:
+        await upload.send(PNG_BYTES)
+        await upload.send(b"x")
+        # A streaming client can receive the rejection before it finishes sending the body.
+        await wait_for(upload.receive(), timeout=2)
+        assert upload.status_code == 413
+    describe.assert_not_awaited()
 
 
 async def test_docs_endpoint(app):
