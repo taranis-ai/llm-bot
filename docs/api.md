@@ -375,6 +375,15 @@ summaries and tags; extra fields such as `news_items` and `title` are ignored.
 `CLUSTER_MAX_CONTENT_CHARS_PER_STORY` limits each summary sent to the model
 (default: 800 characters). Returned clusters contain the original story IDs.
 
+Every story must appear in exactly one cluster. If the model omits, duplicates,
+or invents story IDs, the service retries once and reports the affected prompt
+story numbers (for example `Missing story IDs in cluster output: 65-224`). The
+model's `cluster_reasons` are not validated or returned. If the repaired output
+is still invalid, `CLUSTER_RECOVER_INVALID_OUTPUT` (default: `true`) patches it:
+unknown IDs are dropped, a duplicated story stays in its first cluster, and
+missing stories are returned as singleton clusters. A warning with these counts is
+logged. Set it to `false` to return the usual `502` instead.
+
 Request body:
 
 ```json

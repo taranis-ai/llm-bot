@@ -103,3 +103,5 @@ and `/sentiment`. To restore generative sentiment, roll back to the previous ima
 - `NER_LINKING_ENABLED`
 - `NER_LINKING_MODE`: use `deterministic` or `llm`
 - `SUMMARY_MAX_INPUT_CHARS`
+- `CLUSTER_MAX_CONTENT_CHARS_PER_STORY`: maximum summary characters sent to the model per story when clustering (default: `800`)
+- `CLUSTER_RECOVER_INVALID_OUTPUT`: when clustering output is still invalid after the repair attempt, patch it instead of failing (default: `true`); see [`POST /cluster`](api.md#post-cluster)
