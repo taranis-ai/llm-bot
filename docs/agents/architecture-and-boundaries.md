@@ -34,7 +34,7 @@ required. Quart and Granian are available through the optional `server` dependen
 extra and are not installed for library-only consumers. Set environment or `.env`
 configuration before importing task modules. The content-processing tasks also
 expose `prepare_*` functions returning `LLMTask` objects (or `DecisionsTask` for
-cybersecurity classification in decisions mode and always for `classify` and `sentiment`). Batch callers serialize
+cybersecurity classification in decisions mode, image captions with alt text, and always for `classify` and `sentiment`). Batch callers serialize
 these tasks and later parse correlated provider results without rerunning
 inference; see [LLM Task Development](llm-task-development.md#preparing-tasks-for-batch-processing).
 
@@ -53,11 +53,14 @@ HTTP request
 
 The optional incoming `API_KEY` protects only the LLM-backed POST routes. `/health`, `/info`, `/docs`, and `/openapi.yaml` stay public. The upstream `LLM_API_KEY` and lookup API key are separate credentials.
 
-`/image2text` reads a binary upload and verifies its MIME type, signature, and size
-before inference. Its route returns a generic provider error because upstream
-diagnostics can include the image. `LLMClient` translates an `ImageInput` to the
+`/image2text` reads a raw or multipart upload and verifies the image's MIME type,
+signature, and size before inference. A multipart request can include `alt_text`.
+For nonblank text, `describe_image` asks the text-only decision model whether to
+keep it, enhance it with vision, or generate a caption from the image alone.
+An accepted caption skips vision. The route returns a generic provider error
+because upstream diagnostics can include the image or alt text. `LLMClient` translates an `ImageInput` to the
 selected provider's text and image parts. A caption repair keeps the image attached.
-The HTTP route and Python callers use `describe_image`. Batch callers use `prepare_image2text`.
+The HTTP route and Python callers use `describe_image`. See [image caption batches](../batch-processing.md#image-captions) for prepared tasks.
 
 ## Upstream LLM Boundary
 
@@ -76,7 +79,7 @@ probabilities, duplicates, and refusals. It never applies reasoning profiles or
 generative repair. Cybersecurity classification selects it when `DECISIONS_URL`
 is set; an explicitly injected client overrides that selection. Fine-grained
 classification (`/classify`) and sentiment (`/sentiment`) always use decisions and require `DECISIONS_URL`.
-No other task automatically switches transport. A configured provider failure never falls back.
+Image captioning requires decisions only when reviewing supplied alt text. A configured provider failure never falls back.
 
 Library callers can inject a dedicated `niquests.AsyncSession` through
 `DecisionsClient(session=...)` to reuse connections. The caller owns the session

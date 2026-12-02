@@ -183,7 +183,13 @@ paths:
     post:
       tags: [Images]
       summary: Describe an image
-      description: Send the original image bytes with their MIME type. The service checks the file signature and accepts up to 5 MiB.
+      description: |
+        Send a JPEG, PNG, or WebP image up to 5 MiB as a raw body or multipart file.
+        For multipart requests with nonblank alt_text, a decision model reads the
+        text alone. It can keep a descriptive caption, send a partial description
+        to the vision model for enhancement, or discard a credit or placeholder
+        and generate a caption from the image. Omitted or blank alt_text goes
+        directly to vision. The multipart body limit is 5 MiB plus 128 KiB.
       operationId: describeImage
       security:
         - bearerAuth: []
@@ -199,6 +205,21 @@ paths:
           image/webp:
             schema:
               $ref: "#/components/schemas/ImageBytes"
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [image]
+              properties:
+                image:
+                  $ref: "#/components/schemas/ImageBytes"
+                alt_text:
+                  type: string
+                  pattern: '^[^\x00]*$'
+                  description: Optional existing alt text, up to 16,000 characters after trimming surrounding whitespace
+            encoding:
+              image:
+                contentType: image/jpeg, image/png, image/webp
       responses:
         "200":
           description: Validated plain-text caption
@@ -209,7 +230,7 @@ paths:
               example:
                 description: A line chart shows monthly rainfall rising from March to May.
         "400":
-          description: Empty image or file signature inconsistent with the supplied MIME type
+          description: Empty image, mismatched file signature, invalid multipart fields, or invalid alt text
           content:
             application/json:
               schema:
@@ -221,7 +242,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "413":
-          description: Image exceeds the request size limit
+          description: Image or request body exceeds its size limit, or the form has more than two parts
           content:
             application/json:
               schema:
@@ -233,7 +254,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
         "502":
-          description: Vision provider failure or invalid caption
+          description: Missing decisions configuration for nonblank alt text, decision failure, vision provider failure, or invalid caption
           content:
             application/json:
               schema:
