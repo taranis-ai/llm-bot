@@ -516,6 +516,13 @@ class StoryClusterItem(BaseModel):
 class ClusterRequest(LLMRequest):
     stories: list[StoryClusterItem] = Field(min_length=1)
 
+    @field_validator("stories")
+    @classmethod
+    def validate_unique_story_ids(cls, stories: list[StoryClusterItem]) -> list[StoryClusterItem]:
+        if len({story.id for story in stories}) != len(stories):
+            raise ValueError("Story IDs must be unique")
+        return stories
+
 
 class ClusterIds(BaseModel):
     model_config = ConfigDict(extra="forbid")

@@ -2,6 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from llm_bot.schemas import (
+    ClusterRequest,
     EntityRelationshipExtractionRequest,
     GraphQueryGenerationRequest,
     HragRequest,
@@ -19,6 +20,11 @@ def test_hrag_request_rejects_duplicate_evidence_ids_across_lists():
                 "graph_facts": [{"id": "evidence-1", "source": "graph", "fact": "A fact"}],
             }
         )
+
+
+def test_cluster_request_rejects_duplicate_story_ids():
+    with pytest.raises(ValidationError, match="Story IDs must be unique"):
+        ClusterRequest.model_validate({"stories": [{"id": "story-1", "tags": {}}, {"id": "story-1", "tags": {}}]})
 
 
 def test_summarize_request_accepts_text_input():
