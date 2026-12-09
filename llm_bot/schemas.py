@@ -526,15 +526,16 @@ class ClusterIds(BaseModel):
 class LLMClusterIds(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    event_clusters: list[list[int]] = Field(min_length=1)
+    # May be empty: validation reports every story as missing, and recovery fills them in as singletons.
+    event_clusters: list[list[int]]
 
 
 class LLMClusterResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     cluster_ids: LLMClusterIds
-    # Requested from the model but discarded; malformed, missing, or extra reasons must not fail a run.
-    cluster_reasons: list[Any] = Field(default_factory=list)
+    # Requested from the model but discarded; any value, or none at all, must not fail a run.
+    cluster_reasons: Any = None
     message: str = Field(min_length=1)
 
 

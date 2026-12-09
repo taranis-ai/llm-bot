@@ -67,16 +67,14 @@ STORY_ID_MAP = {1: "s1", 2: "s2", 3: "s3"}
 INVALID_OUTPUTS = json.loads((Path(__file__).parent / "fixtures" / "cluster_invalid_outputs.json").read_text(encoding="utf-8"))
 
 
-def output(event_clusters, cluster_reasons=None) -> dict[str, str]:
-    return {
-        "output_text": json.dumps(
-            {
-                "cluster_ids": {"event_clusters": event_clusters},
-                "cluster_reasons": [] if cluster_reasons is None else cluster_reasons,
-                "message": "Clustering completed",
-            }
-        )
-    }
+OMIT = object()
+
+
+def output(event_clusters, cluster_reasons=OMIT) -> dict[str, str]:
+    data = {"cluster_ids": {"event_clusters": event_clusters}, "message": "Clustering completed"}
+    if cluster_reasons is not OMIT:
+        data["cluster_reasons"] = cluster_reasons
+    return {"output_text": json.dumps(data)}
 
 
 def stories(count: int) -> ClusterRequest:
@@ -100,11 +98,15 @@ def test_parse_cluster_response_from_output_text():
 @pytest.mark.parametrize(
     "cluster_reasons",
     [
+        OMIT,
         [],
         [{"story_ids": [2, 3], "reason": "Reason for a cluster that was not returned"}],
         [{"story_ids": [3], "reason": "Singleton reason"}, {"story_ids": [9, 10]}],
+        None,
+        "Same event",
+        {"story_ids": [1, 2], "reason": "Same event"},
     ],
-    ids=["missing", "unmatched", "malformed"],
+    ids=["missing", "empty", "unmatched", "malformed", "null", "string", "object"],
 )
 def test_parse_cluster_response_tolerates_cluster_reasons(cluster_reasons):
     response = parse_cluster_response(output([[1, 2], [3]], cluster_reasons), story_id_map=STORY_ID_MAP)
@@ -157,6 +159,17 @@ def test_recover_cluster_response_patches_invalid_output(caplog):
 
     assert response.cluster_ids.event_clusters == [["s1", "s2"], ["s3"]]
     assert "cluster recovery: 1/3 story IDs filled as singletons, 1 unknown IDs dropped, 1 duplicate IDs dropped" in caplog.text
+
+
+def test_parse_cluster_response_reports_empty_output_as_missing():
+    with pytest.raises(InvalidLLMOutputError, match="^Missing story IDs in cluster output: 1-3$"):
+        parse_cluster_response(output([]), story_id_map=STORY_ID_MAP)
+
+
+def test_recover_cluster_response_fills_empty_output_with_singletons():
+    response = recover_cluster_response(output([]), story_id_map=STORY_ID_MAP)
+
+    assert response.cluster_ids.event_clusters == [["s1"], ["s2"], ["s3"]]
 
 
 def test_recover_cluster_response_rejects_unparseable_output():
