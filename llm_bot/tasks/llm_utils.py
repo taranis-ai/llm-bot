@@ -6,11 +6,10 @@ from copy import copy
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
-from niquests.exceptions import RequestException
 from pydantic import ValidationError
 
-from llm_bot.client import UpstreamLLMError
 from llm_bot.config import Config
+from llm_bot.errors import UpstreamLLMError
 from llm_bot.log import logger
 from llm_bot.reasoning import (
     apply_reasoning_profile,
@@ -39,7 +38,7 @@ class MissingOutputTextError(RuntimeError):
 
 
 OUTPUT_ERRORS = (json.JSONDecodeError, ValidationError, InvalidLLMOutputError)
-REPAIR_REQUEST_ERRORS = (UpstreamLLMError, RequestException, json.JSONDecodeError)
+REPAIR_REQUEST_ERRORS = (UpstreamLLMError, json.JSONDecodeError)
 
 
 @dataclass(frozen=True)

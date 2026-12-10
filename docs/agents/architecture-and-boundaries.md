@@ -10,7 +10,8 @@ Read this before changing application structure, routes, schemas, prompts, upstr
 - `llm_bot/app.py`: Quart application factory, logging setup, and blueprint registration.
 - `llm_bot/routes.py`: HTTP boundary, optional bearer authentication, common validation/error mapping, health/docs/info endpoints, and task dispatch.
 - `llm_bot/schemas.py`: Pydantic request, response, lookup, and internal cluster models. This is the runtime source of truth for payload validation.
-- `llm_bot/client.py`: asynchronous OpenAI-compatible transport for Responses and Chat Completions APIs.
+- `llm_bot/client.py`: asynchronous OpenAI-compatible transport for Responses and Chat Completions APIs; it translates transport and HTTP failures into `UpstreamLLMError`.
+- `llm_bot/errors.py`: errors shared by clients and tasks, free of optional dependencies so task modules import without the `inference` extra.
 - `llm_bot/decisions_client.py`: independent decisions transport for named choice questions, translating System One and OpenAI formats.
 - `llm_bot/lookup_client.py`: asynchronous client for the external entity-candidate lookup service.
 - `llm_bot/reasoning.py`: provider-specific reasoning prompt and output normalization.
