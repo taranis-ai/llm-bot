@@ -1,14 +1,20 @@
 import json
+from asyncio import wait_for
+from io import BytesIO
+from unittest.mock import AsyncMock
 
 import pytest
+from werkzeug.datastructures import FileStorage
+from werkzeug.test import encode_multipart
 
 from llm_bot.client import UpstreamLLMError
-from llm_bot.embedding_client import UpstreamEmbeddingError
 from llm_bot.schemas import (
+    MAX_IMAGE_BYTES,
     ChatResponse,
     EntityRelationshipExtractionResponse,
     GraphQueryGenerationResponse,
     HragResponse,
+    Image2TextResponse,
     LinkedNerResponse,
     NerResponse,
     SentimentResponse,
@@ -18,7 +24,7 @@ from llm_bot.schemas import (
 )
 from llm_bot.tasks.entity_linking import UnsupportedLinkingModeError
 from llm_bot.tasks.ner import UnsupportedEntityTypesError
-from tests.test_helpers import StubLLMClient, StubLookupClient
+from tests.test_helpers import PNG_BYTES, StubLLMClient, StubLookupClient
 
 
 @pytest.mark.parametrize("linking_mode", ["llm", "deterministic"])
@@ -49,7 +55,6 @@ async def test_health_endpoint(app):
 
 async def test_info_endpoint(app, monkeypatch):
     monkeypatch.setattr("llm_bot.routes.Config.LLM_REASONING_PROFILE", "gemma")
-    monkeypatch.setattr("llm_bot.routes.Config.EMBEDDING_BASE_URL", "https://embeddings.example")
     monkeypatch.setattr("llm_bot.routes.Config.LOOKUP_BASE_URL", "https://lookup.example")
     monkeypatch.setattr("llm_bot.routes.Config.NER_LINKING_ENABLED", True)
     monkeypatch.setattr("llm_bot.routes.Config.DECISIONS_URL", "https://private.example/decisions?key=url-secret")
@@ -76,56 +81,40 @@ async def test_info_endpoint(app, monkeypatch):
     assert body["endpoints"]["entity_relation_extraction"] == "/entity-relation-extraction"
     assert body["endpoints"]["graph_query_generation"] == "/graph-query-generation"
     assert body["endpoints"]["embed"] == "/embed"
+    assert body["endpoints"]["image2text"] == "/image2text"
     assert body["endpoints"]["chat"] == "/chat"
     assert body["endpoints"]["hrag"] == "/hrag"
     assert body["current"]["llm_reasoning_profile"] == "gemma"
     assert body["current"]["lookup_base_url_configured"] is True
     assert body["current"]["ner_linking_enabled"] is True
-    assert body["current"]["embedding_base_url_configured"] is True
+    assert "embedding_base_url_configured" in body["current"]
     assert body["current"]["decisions_url_configured"] is True
     assert body["current"]["decisions_model"] == "decision-model"
     assert "decision-secret" not in str(body)
     assert "url-secret" not in str(body)
 
 
-async def test_embed_endpoint(app, monkeypatch):
-    class FakeEmbeddingClient:
-        async def create_embedding(self, text):
-            assert text == "Text to embed"
-            return [0.25, -0.5, 0.75]
-
-    monkeypatch.setattr("llm_bot.tasks.embed.EmbeddingClient", FakeEmbeddingClient)
-
-    test_client = app.test_client()
-    response = await test_client.post("/embed", json={"text": "Text to embed"})
-    body = await response.get_json()
-
+@pytest.mark.parametrize(
+    "text,expected", [("Example", {"embedding": [1.0, 0.0]}), (["One", "Two"], {"embeddings": [[1.0, 0.0], [0.0, 1.0]]})]
+)
+async def test_embedding_endpoint(app, monkeypatch, text, expected):
+    single = AsyncMock(return_value=[1, 0])
+    batch = AsyncMock(return_value=[[1, 0], [0, 1]])
+    monkeypatch.setattr("llm_bot.embedding_client.EmbeddingClient.create_embedding", single)
+    monkeypatch.setattr("llm_bot.embedding_client.EmbeddingClient.create_embeddings", batch)
+    client = app.test_client()
+    response = await client.post("/embed", json={"text": text, "dimensions": 2})
     assert response.status_code == 200
-    assert body == {"embedding": [0.25, -0.5, 0.75]}
-
-
-async def test_embed_endpoint_rejects_invalid_payload(app):
-    test_client = app.test_client()
-
-    response = await test_client.post("/embed", json={"text": ""})
-    body = await response.get_json()
-
-    assert response.status_code == 400
-    assert body == {"error": "Invalid embedding request payload"}
-
-
-async def test_embed_endpoint_returns_upstream_error(app, monkeypatch):
-    async def failing_embed_text(_request_model):
-        raise UpstreamEmbeddingError("Unknown embedding model")
-
-    monkeypatch.setattr("llm_bot.routes.embed_text", failing_embed_text)
-
-    test_client = app.test_client()
-    response = await test_client.post("/embed", json={"text": "Text to embed"})
-    body = await response.get_json()
-
+    assert await response.get_json() == expected
+    (single if isinstance(text, str) else batch).assert_awaited_once_with(text, dimensions=2)
+    for invalid in ({"text": " "}, {"text": ["One", ""]}, {"text": []}, {"text": "One", "dimensions": 0}):
+        assert (await client.post("/embed", json=invalid)).status_code == 400
+    single.side_effect = RuntimeError("private provider text")
+    response = await client.post("/embed", json={"text": "Example"})
     assert response.status_code == 502
-    assert body == {"error": "Failed to create embedding: Unknown embedding model"}
+    assert await response.get_json() == {"error": "Failed to create embedding"}
+    monkeypatch.setattr("llm_bot.routes.Config.API_KEY", "service-key")
+    assert (await client.post("/embed", json={"text": "Example"})).status_code == 401
 
 
 async def test_openapi_endpoint(app, monkeypatch):
@@ -143,7 +132,120 @@ async def test_openapi_endpoint(app, monkeypatch):
     assert "/docs:" in body
     assert "/classify:" in body
     assert "/entity-relation-extraction:" in body
+    assert "/embed:" in body
+    assert "/image2text:" in body
     assert "/graph-query-generation:" in body
+
+
+async def test_image2text_endpoint(app, monkeypatch):
+    monkeypatch.setattr("llm_bot.routes.Config.API_KEY", "service-key")
+    provider = AsyncMock(return_value={"output_text": '{"description": "  A chart.  "}'})
+    monkeypatch.setattr("llm_bot.client.LLMClient.create_response", provider)
+    client = app.test_client()
+    headers = {"Content-Type": "image/png", "Authorization": "Bearer service-key"}
+    png = PNG_BYTES
+
+    assert (await client.post("/image2text", data=png)).status_code == 401
+    for data, mime_type, status in (
+        (b"", "image/png", 400),
+        (png, "image/jpeg", 400),
+        (png, "image/svg+xml", 415),
+        (png.ljust(MAX_IMAGE_BYTES + 1, b"x"), "image/png", 413),
+    ):
+        response = await client.post("/image2text", data=data, headers={**headers, "Content-Type": mime_type})
+        assert response.status_code == status
+    provider.assert_not_awaited()
+
+    response = await client.post("/image2text/", data=png, headers=headers)
+    assert response.status_code == 200
+    assert await response.get_json() == {"description": "A chart."}
+    provider.side_effect = UpstreamLLMError("private provider data")
+    response = await client.post("/image2text", data=png, headers=headers)
+    assert response.status_code == 502
+    assert await response.get_json() == {"error": "Failed to describe image"}
+
+
+async def test_image2text_multipart_forwards_image_and_alt_text(app, monkeypatch):
+    monkeypatch.setattr("llm_bot.routes.Config.API_KEY", "")
+    description = "📷" * 16_000
+    data = PNG_BYTES.ljust(MAX_IMAGE_BYTES, b"x")
+    describe = AsyncMock(return_value=Image2TextResponse(description=description))
+    monkeypatch.setattr("llm_bot.routes.describe_image", describe)
+    boundary, body = encode_multipart(
+        {"image": FileStorage(BytesIO(data), filename="image.png", content_type="image/png"), "alt_text": description}
+    )
+    response = await app.test_client().post("/image2text", data=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+
+    assert response.status_code == 200
+    assert await response.get_json() == {"description": description}
+    (image,) = describe.await_args.args
+    assert (image.data, image.mime_type, image.alt_text) == (data, "image/png", description)
+
+
+async def test_image2text_multipart_decision_failures_are_private(app, monkeypatch):
+    monkeypatch.setattr("llm_bot.routes.Config.API_KEY", "")
+    monkeypatch.setattr("llm_bot.routes.Config.DECISIONS_URL", "")
+    vision = AsyncMock()
+    monkeypatch.setattr("llm_bot.client.LLMClient.create_response", vision)
+    boundary, body = encode_multipart(
+        {"image": FileStorage(BytesIO(PNG_BYTES), filename="pixel.png", content_type="image/png"), "alt_text": "private alt text"}
+    )
+    headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
+    client = app.test_client()
+    missing_url = await client.post("/image2text", data=body, headers=headers)
+    decisions = AsyncMock(side_effect=UpstreamLLMError("provider echoed private alt text"))
+    monkeypatch.setattr("llm_bot.decisions_client.DecisionsClient.create_decision", decisions)
+    provider_error = await client.post("/image2text", data=body, headers=headers)
+
+    for response in (missing_url, provider_error):
+        assert response.status_code == 502
+        assert await response.get_json() == {"error": "Failed to describe image"}
+    decisions.assert_awaited_once()
+    vision.assert_not_awaited()
+
+
+async def test_image2text_rejects_invalid_multipart_before_inference(app, monkeypatch):
+    monkeypatch.setattr("llm_bot.routes.Config.API_KEY", "")
+    describe = AsyncMock()
+    monkeypatch.setattr("llm_bot.routes.describe_image", describe)
+
+    def file(data=PNG_BYTES, mime_type="image/png"):
+        return FileStorage(BytesIO(data), filename="image", content_type=mime_type)
+
+    for fields, status in (
+        ({"alt_text": "A boat"}, 400),
+        ({"image": "not a file"}, 400),
+        ({"image": [file(), file()]}, 400),
+        ({"image": file(), "unknown": "field"}, 400),
+        ({"image": file(), "alt_text": ["one", "two"]}, 413),
+        ({"image": file(), "alt_text": "private-alt-text\x00"}, 400),
+        ({"image": file(b"bad signature")}, 400),
+        ({"image": file(mime_type="image/svg+xml")}, 415),
+        ({"image": file(PNG_BYTES.ljust(MAX_IMAGE_BYTES + 1, b"x"))}, 413),
+    ):
+        boundary, body = encode_multipart(fields)
+        response = await app.test_client().post(
+            "/image2text", data=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}
+        )
+        assert response.status_code == status
+        assert "private-alt-text" not in await response.get_data(as_text=True)
+    describe.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("mime_type", "overhead"), [("image/png", 0), ("multipart/form-data; boundary=x", 128 * 1024)])
+async def test_image2text_rejects_chunked_upload_before_end(app, monkeypatch, mime_type, overhead):
+    monkeypatch.setattr("llm_bot.routes.Config.API_KEY", "")
+    monkeypatch.setattr("llm_bot.routes.MAX_IMAGE_BYTES", len(PNG_BYTES))
+    describe = AsyncMock()
+    monkeypatch.setattr("llm_bot.routes.describe_image", describe)
+
+    async with app.test_client().request("/image2text", method="POST", headers={"Content-Type": mime_type}) as upload:
+        await upload.send(PNG_BYTES)
+        await upload.send(b"x" * (overhead + 1))
+        # A streaming client can receive the rejection before it finishes sending the body.
+        await wait_for(upload.receive(), timeout=2)
+        assert upload.status_code == 413
+    describe.assert_not_awaited()
 
 
 async def test_docs_endpoint(app):
@@ -714,6 +816,7 @@ async def test_cluster_endpoint_rejects_invalid_payload(app):
 async def test_entity_relationship_extraction_endpoint(app, monkeypatch):
     async def fake_extract_entity_relationships(request_model):
         assert request_model.text == "APT28 exploited CVE-2025-1234."
+        assert request_model.reasoning_effort == "low"
         assert request_model.extraction_schema.entity_types[0].name == "ThreatActor"
         assert request_model.model_dump()["schema"]["entity_types"][0]["name"] == "ThreatActor"
         assert "extraction_schema" not in request_model.model_dump()
@@ -773,88 +876,40 @@ async def test_entity_relationship_extraction_endpoint_rejects_invalid_schema(ap
 async def test_graph_query_generation_endpoint(app, monkeypatch):
     async def fake_generate_graph_query(request_model):
         assert request_model.question == "Which organization employs Alice?"
-        assert request_model.graph_name == "knowledge_graph"
-        assert request_model.graph_schema.maximum_limit == 100
-        assert request_model.model_dump()["schema"]["maximum_limit"] == 100
-        assert "graph_schema" not in request_model.model_dump()
-        return GraphQueryGenerationResponse.model_validate(
-            {
-                "cypher": ("MATCH (p:Person)-[:WORKS_AT]->(o:Organization) WHERE p.name = $person_name RETURN o.name AS result LIMIT 25"),
-                "parameters": {"person_name": "Alice"},
-                "explanation": "Returns Alice's employer.",
-            }
-        )
+        assert request_model.graph_schema.entity_types[0].name == "Person"
+        assert "schema" in request_model.model_dump() and "graph_schema" not in request_model.model_dump()
+        return GraphQueryGenerationResponse(names=["alice"], entity_types=["Person"], relationships=[], hops=1)
 
     monkeypatch.setattr("llm_bot.routes.generate_graph_query", fake_generate_graph_query)
-    test_client = app.test_client()
-    response = await test_client.post(
+    response = await app.test_client().post(
         "/graph-query-generation",
         json={
             "question": "Which organization employs Alice?",
-            "graph_name": "knowledge_graph",
-            "schema": {
-                "node_labels": [
-                    {
-                        "label": "Person",
-                        "properties": [{"name": "name", "type": "string"}],
-                    },
-                    {
-                        "label": "Organization",
-                        "properties": [{"name": "name", "type": "string"}],
-                    },
-                ],
-                "relationship_types": [
-                    {
-                        "type": "WORKS_AT",
-                        "source_labels": ["Person"],
-                        "target_labels": ["Organization"],
-                    }
-                ],
-                "default_limit": 25,
-                "maximum_limit": 100,
-            },
+            "schema": {"entity_types": [{"name": "Person", "description": "A person"}], "relation_types": []},
         },
     )
-
     assert response.status_code == 200
-    assert await response.get_json() == {
-        "cypher": ("MATCH (p:Person)-[:WORKS_AT]->(o:Organization) WHERE p.name = $person_name RETURN o.name AS result LIMIT 25"),
-        "parameters": {"person_name": "Alice"},
-        "explanation": "Returns Alice's employer.",
-    }
+    assert await response.get_json() == {"names": ["alice"], "entity_types": ["Person"], "relationships": [], "hops": 1}
 
 
 async def test_graph_query_generation_endpoint_rejects_invalid_payload(app):
-    test_client = app.test_client()
-    response = await test_client.post(
-        "/graph-query-generation",
-        json={"question": "List nodes", "graph_name": "knowledge_graph"},
-    )
-
+    response = await app.test_client().post("/graph-query-generation", json={"question": "List nodes"})
     assert response.status_code == 400
     assert await response.get_json() == {"error": "Invalid graph query generation request payload"}
 
 
 async def test_graph_query_generation_endpoint_returns_provider_failure(app, monkeypatch):
-    async def failing_generate_graph_query(_request_model):
+    async def fail(_request_model):
         raise UpstreamLLMError("provider unavailable")
 
-    monkeypatch.setattr("llm_bot.routes.generate_graph_query", failing_generate_graph_query)
-    test_client = app.test_client()
-    response = await test_client.post(
+    monkeypatch.setattr("llm_bot.routes.generate_graph_query", fail)
+    response = await app.test_client().post(
         "/graph-query-generation",
         json={
             "question": "List people",
-            "graph_name": "knowledge_graph",
-            "schema": {
-                "node_labels": [{"label": "Person", "properties": []}],
-                "relationship_types": [],
-                "default_limit": 25,
-                "maximum_limit": 100,
-            },
+            "schema": {"entity_types": [{"name": "Person", "description": "A person"}], "relation_types": []},
         },
     )
-
     assert response.status_code == 502
     assert await response.get_json() == {"error": "Failed to generate graph query: provider unavailable"}
 

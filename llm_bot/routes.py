@@ -1,18 +1,22 @@
 import json
+from asyncio import timeout
 from collections.abc import Awaitable, Callable
 from functools import wraps
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
 from quart import Blueprint, Response, request
+from werkzeug.exceptions import BadRequest, RequestEntityTooLarge, RequestTimeout, UnsupportedMediaType
+from werkzeug.formparser import FormDataParser
 
 from llm_bot import __version__
 from llm_bot.client import UpstreamLLMError
 from llm_bot.config import Config
-from llm_bot.embedding_client import UpstreamEmbeddingError
 from llm_bot.log import logger
 from llm_bot.schemas import (
+    MAX_IMAGE_BYTES,
     ChatRequest,
     ClassifyRequest,
     ClusterRequest,
@@ -21,6 +25,8 @@ from llm_bot.schemas import (
     EntityRelationshipExtractionRequest,
     GraphQueryGenerationRequest,
     HragRequest,
+    Image2TextRequest,
+    ImageMimeType,
     LinkRequest,
     NerLinkRequest,
     NerRequest,
@@ -38,6 +44,7 @@ from llm_bot.tasks.entity_linking import UnsupportedLinkingModeError
 from llm_bot.tasks.entity_relationship_extraction import extract_entity_relationships
 from llm_bot.tasks.graph_query_generation import generate_graph_query
 from llm_bot.tasks.hrag import answer_with_hrag
+from llm_bot.tasks.image2text import describe_image
 from llm_bot.tasks.link_task import link_entities
 from llm_bot.tasks.ner import UnsupportedEntityTypesError, extract_entities
 from llm_bot.tasks.ner_link import extract_and_link
@@ -80,6 +87,38 @@ def _load_openapi_spec_text() -> str:
     return spec_text.replace("version: 0.0.0", f"version: {__version__}", 1)
 
 
+async def _read_image_upload(limit: int) -> bytes:
+    if request.content_length is not None and request.content_length > limit:
+        raise RequestEntityTooLarge()
+
+    data = bytearray()
+    try:
+        async with timeout(request.body_timeout):
+            async for chunk in request.body:
+                if len(data) + len(chunk) > limit:
+                    raise RequestEntityTooLarge()
+                data.extend(chunk)
+    except TimeoutError as exc:
+        raise RequestTimeout() from exc
+    return bytes(data)
+
+
+def _parse_image_form(body: bytes) -> Image2TextRequest:
+    # The body is already size-limited. Parse in memory and cap the number of parts.
+    parser = FormDataParser(stream_factory=lambda **_: BytesIO(), max_form_parts=2)
+    _, form, files = parser.parse(BytesIO(body), request.mimetype, len(body), request.mimetype_params)
+    images = files.getlist("image")
+    if len(images) != 1 or files.keys() != {"image"} or form.keys() - {"alt_text"}:
+        raise BadRequest("Expected one image file and an optional alt_text field")
+    upload = images[0]
+    if upload.mimetype not in ImageMimeType:
+        raise UnsupportedMediaType("Expected image/jpeg, image/png, or image/webp")
+    data = upload.read(MAX_IMAGE_BYTES + 1)
+    if len(data) > MAX_IMAGE_BYTES:
+        raise RequestEntityTooLarge("Image exceeds 5 MiB")
+    return Image2TextRequest(data=data, mime_type=upload.mimetype, alt_text=form.get("alt_text"))
+
+
 def api_key_required(view_func):
     @wraps(view_func)
     async def wrapped(*args, **kwargs):
@@ -120,7 +159,7 @@ async def _handle_model_request[RequestModel: BaseModel](
     except client_error_exceptions as exc:
         logger.warning("%s client error: %s", log_prefix, exc)
         return {"error": str(exc)}, 400
-    except (UpstreamLLMError, UpstreamEmbeddingError) as exc:
+    except UpstreamLLMError as exc:
         logger.error("%s upstream error: %s", log_prefix, exc)
         return {"error": f"{processing_error_message}: {exc}"}, 502
     # Keep unexpected task failures out of HTTP responses.
@@ -157,9 +196,10 @@ def build_info_response() -> dict[str, object]:
             "cluster": "/cluster",
             "entity_relation_extraction": "/entity-relation-extraction",
             "graph_query_generation": "/graph-query-generation",
-            "embed": "/embed",
             "chat": "/chat",
             "hrag": "/hrag",
+            "image2text": "/image2text",
+            "embed": "/embed",
         },
         "current": {
             "llm_base_url": Config.LLM_BASE_URL,
@@ -236,6 +276,36 @@ def create_api_blueprint() -> Blueprint:
             request_model_factory=HragRequest.model_validate,
             task=answer_with_hrag,
         )
+
+    @api.post("/image2text")
+    @api_key_required
+    async def image2text_view() -> tuple[dict[str, Any], int]:
+        multipart = request.mimetype == "multipart/form-data"
+        if not multipart and request.mimetype not in ImageMimeType:
+            return {"error": "Expected image/jpeg, image/png, image/webp, or multipart/form-data"}, 415
+        # Allow UTF-8 alt text and multipart headers in addition to the image.
+        limit = MAX_IMAGE_BYTES + (128 * 1024 if multipart else 0)
+        if request.max_content_length is not None:
+            limit = min(limit, request.max_content_length)
+        try:
+            data = await _read_image_upload(limit)
+        except RequestEntityTooLarge:
+            message = "Image exceeds 5 MiB" if not multipart and limit == MAX_IMAGE_BYTES else "Upload exceeds the request size limit"
+            return {"error": message}, 413
+        try:
+            image = _parse_image_form(data) if multipart else Image2TextRequest(data=data, mime_type=request.mimetype)
+        except (BadRequest, UnsupportedMediaType, RequestEntityTooLarge) as exc:
+            return {"error": exc.description}, exc.code
+        except ValidationError:
+            message = "Invalid image data or alt_text" if multipart else "Invalid image data for the supplied MIME type"
+            return {"error": message}, 400
+        try:
+            result = await describe_image(image)
+        except Exception as exc:  # noqa: BLE001
+            # Provider errors can echo the entire inline image.
+            logger.error("Image2Text failed (%s)", type(exc).__name__)
+            return {"error": "Failed to describe image"}, 502
+        return result.model_dump(), 200
 
     @api.post("/embed")
     @api_key_required

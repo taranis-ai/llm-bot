@@ -31,6 +31,11 @@ topic coverage rather than the truthfulness of the input.
 one sentiment question with optional independent emotion questions, uses the
 winning sentiment probability as the score, and filters emotions above 0.5 through
 the shared compatibility map. Legacy reasoning settings are accepted but ignored.
+Its default labels are positive, negative, and neutral. The optional fourth label
+(`include_mixed=True`) means both
+positive and negative sentiment are clearly expressed and permits all eight
+emotions. Classify expressed tone, not event harmfulness; factual reporting alone
+must not imply sentiment or emotion.
 
 ## Structured Output Rules
 
@@ -74,6 +79,7 @@ Use small fake clients from `tests/test_helpers.py` where suitable. Assert the s
 - Cluster output must include every input story exactly once, use no unknown or duplicate IDs, and provide exactly one reason for every non-singleton cluster. Only the validated cluster IDs and message are public in the final response.
 - Summary text is truncated to `SUMMARY_MAX_OUTPUT_CHARS` after parsing. Title generation only instructs the model to honor `max_chars`; it does not truncate its response.
 - Explicit output language wins; otherwise title and summary use the majority news-item language, with first-seen order breaking ties, then fall back to the input language.
+- Image caption review sends only the existing alt text to the decision model. Keep skips the vision call, enhance includes the text as untrusted context for vision, and replace sends only the image and standard caption instructions.
 
 ## Preparing tasks for batch processing
 
@@ -88,11 +94,13 @@ profile as immediate execution;
 validation. Batch callers own submission, polling, and correlation of results.
 Invalid batch output raises without issuing a synchronous repair request.
 
+`prepare_image2text()` returns a vision task for an image alone or a decisions task
+when the image has nonblank alt text. Parsing that decision yields the final caption
+or a vision task for the caller to submit. See [image caption batches](../batch-processing.md#image-captions).
+
 Explicit task reasoning settings override the client's defaults during batch
 serialization without changing the client; unset settings retain its defaults.
-Immediate execution still uses the supplied client's settings, preserving client
-injection behavior. To match batch and immediate payloads when injecting a client,
-configure that client with the same reasoning settings as the request.
+Immediate and batch execution apply explicit task settings to a copy of the bundled client, preserving its saved defaults. Injected transports without reasoning attributes own their request settings. Extraction defaults to `low` reasoning; its caller may override that request value.
 
 The existing async entry points call the prepared task's `run(client)`.
 Generative tasks retain `create_and_parse_response()` and its one repair attempt;

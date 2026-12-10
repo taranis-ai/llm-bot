@@ -12,7 +12,6 @@ Read this before changing application structure, routes, schemas, prompts, upstr
 - `llm_bot/schemas.py`: Pydantic request, response, lookup, and internal cluster models. This is the runtime source of truth for payload validation.
 - `llm_bot/client.py`: asynchronous OpenAI-compatible transport for Responses and Chat Completions APIs.
 - `llm_bot/decisions_client.py`: independent decisions transport for named choice questions, translating System One and OpenAI formats.
-- `llm_bot/embedding_client.py`: asynchronous OpenAI-compatible embedding transport.
 - `llm_bot/lookup_client.py`: asynchronous client for the external entity-candidate lookup service.
 - `llm_bot/reasoning.py`: provider-specific reasoning prompt and output normalization.
 - `llm_bot/tasks/`: task orchestration, prompt construction, structured-output definitions, parsing, validation, and post-processing.
@@ -25,6 +24,8 @@ Read this before changing application structure, routes, schemas, prompts, upstr
 
 ## Request Data Flow
 
+The base package supports prepared extraction, graph planning, and HRAG answering with injected clients. The `inference` extra installs Niquests; `server` includes it. These three tasks share their existing modules and HTTP routes. Extraction defaults to low reasoning; graph-query generation returns a structured plan, never executable query text. Callers own query compilation, authorization, chunking, storage, and relationship verification.
+
 The installed Python library exposes the same async task functions under
 `llm_bot.tasks` and Pydantic models under `llm_bot.schemas`. Library callers pass
 validated request models directly to tasks, optionally inject clients, and receive
@@ -33,7 +34,7 @@ required. Quart and Granian are available through the optional `server` dependen
 extra and are not installed for library-only consumers. Set environment or `.env`
 configuration before importing task modules. The content-processing tasks also
 expose `prepare_*` functions returning `LLMTask` objects (or `DecisionsTask` for
-cybersecurity classification in decisions mode and always for `classify` and `sentiment`). Batch callers serialize
+cybersecurity classification in decisions mode, image captions with alt text, and always for `classify` and `sentiment`). Batch callers serialize
 these tasks and later parse correlated provider results without rerunning
 inference; see [LLM Task Development](llm-task-development.md#preparing-tasks-for-batch-processing).
 
@@ -52,6 +53,15 @@ HTTP request
 
 The optional incoming `API_KEY` protects only the LLM-backed POST routes. `/health`, `/info`, `/docs`, and `/openapi.yaml` stay public. The upstream `LLM_API_KEY` and lookup API key are separate credentials.
 
+`/image2text` reads a raw or multipart upload and verifies the image's MIME type,
+signature, and size before inference. A multipart request can include `alt_text`.
+For nonblank text, `describe_image` asks the text-only decision model whether to
+keep it, enhance it with vision, or generate a caption from the image alone.
+An accepted caption skips vision. The route returns a generic provider error
+because upstream diagnostics can include the image or alt text. `LLMClient` translates an `ImageInput` to the
+selected provider's text and image parts. A caption repair keeps the image attached.
+The HTTP route and Python callers use `describe_image`. See [image caption batches](../batch-processing.md#image-captions) for prepared tasks.
+
 ## Upstream LLM Boundary
 
 `LLMClient` accepts provider-neutral system input, user input, and an optional Responses-style JSON Schema description. It is responsible for translating those into:
@@ -69,7 +79,13 @@ probabilities, duplicates, and refusals. It never applies reasoning profiles or
 generative repair. Cybersecurity classification selects it when `DECISIONS_URL`
 is set; an explicitly injected client overrides that selection. Fine-grained
 classification (`/classify`) and sentiment (`/sentiment`) always use decisions and require `DECISIONS_URL`.
-No other task automatically switches transport. A configured provider failure never falls back.
+Image captioning requires decisions only when reviewing supplied alt text. A configured provider failure never falls back.
+
+Library callers can inject a dedicated `niquests.AsyncSession` through
+`DecisionsClient(session=...)` to reuse connections. The caller owns the session
+and closes it in the same event loop after all calls finish. Without injection,
+each request owns and closes its session, including on errors and cancellation.
+Request headers are supplied per call, without mutating shared session defaults.
 
 `llm_bot.tasks.decision_utils.DecisionsTask` provides the prepared-task methods
 for decisions requests. `prepare_cybersec_classification()` returns this type
@@ -82,6 +98,13 @@ and, optionally, eight independent emotion yes/no questions. Its parser uses the
 winning probability as the score and includes only emotions with probability above
 0.5 that satisfy the shared sentiment compatibility map in `schemas.py`.
 Legacy sentiment reasoning fields are accepted but ignored.
+The sentiment prompt contains shared safety and tone instructions; sentiment
+label rules live in the choice descriptions, and emotion-specific instructions
+and descriptions are added only to the emotion questions.
+Labels are positive, negative, and neutral by default. With `include_mixed`, mixed requires substantial
+positive and negative sentiment together and permits all eight emotions; neutral
+also covers mixed tone when the fourth label is disabled. Sentiment and emotions describe expressed
+tone, not the harmfulness or benefit of the reported event.
 
 `llm_bot.tasks.llm_utils.create_and_parse_response()` applies the configured reasoning profile, makes the request, and retries exactly once when JSON decoding, Pydantic validation, or an `InvalidLLMOutputError` rejects model output. The retry includes the invalid output and validation error. Do not add independent retry loops to tasks without an explicit contract change.
 
@@ -117,9 +140,7 @@ The lookup service supplies candidates. Deterministic mode selects the first can
 `Config` is a module-level `Settings` instance created during import. Code reads it directly, and tests commonly monkeypatch its attributes. New configuration should have a safe default and should not cause network access or secret validation at import time.
 
 The service is stateless: it has no database or queue. Its external state boundaries are the LLM provider and, for linking, the lookup service.
-The embedding provider is a separate external boundary configured through `EMBEDDING_*`
-settings. `/embed` sends one text to its OpenAI-compatible `/embeddings` path and
-returns the first validated vector.
+`embedding_client.py` builds OpenAI-compatible single/batch requests and validates finite nonzero vectors, dimensions, and batch indices. Its build/parse methods have no HTTP dependency; async methods lazily load Niquests from the inference extra. `/embed` uses independent `EMBEDDING_*` settings. The calling application owns chunking, scheduling, vector storage, and search.
 
 ## Contract Invariants
 

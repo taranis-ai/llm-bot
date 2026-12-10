@@ -95,52 +95,126 @@ Response body:
 }
 ```
 
+`conversation` and `notices` are optional arrays for question context and retrieval limits.
+Facts must still come from the current evidence; negation and uncertainty are preserved.
+
 The model is instructed to use no outside knowledge and to report insufficient
 evidence explicitly. The service validates that every returned citation is one
 of the evidence IDs supplied in the request.
 
+## `POST /image2text`
+
+Send one JPEG, PNG, or WebP image up to 5 MiB. For an image alone, use the
+raw request body with its matching `Content-Type`. Include the bearer token if
+the service has an `API_KEY`.
+
+```bash
+curl --fail-with-body http://localhost:5500/image2text \
+  -H "Authorization: Bearer $API_KEY" \
+  -H 'Content-Type: image/png' --data-binary @chart.png
+```
+
+To review existing alt text, send a `multipart/form-data` request with an
+`image` file and an optional `alt_text` field. Set the image part's MIME type.
+
+```bash
+curl --fail-with-body http://localhost:5500/image2text \
+  -H "Authorization: Bearer $API_KEY" \
+  -F 'image=@chart.png;type=image/png' \
+  --form-string 'alt_text=A line chart shows monthly rainfall rising from March to May.'
+```
+
+The decision model sees only the nonblank alt text. A sufficiently descriptive
+caption keeps its wording and skips the vision call, so a well-written caption
+for the wrong image can pass. For a useful
+but incomplete caption, the vision model sees both the text and the image and
+refines the description using visible details. A credit such as `Photo: A. Rivera`,
+a filename, or other text without visual detail is discarded before the vision
+model captions the image. Missing or whitespace-only alt text goes directly to vision.
+
+Both upload formats return the same response shape.
+
+```json
+{"description": "A line chart shows monthly rainfall rising from March to May."}
+```
+
+The service trims surrounding whitespace from alt text and captions. Both have
+a 16,000-character limit after trimming and exclude NUL. The returned caption
+contains at least one character. The multipart body limit is 5 MiB plus 128 KiB
+for fields and encoding overhead. The service enforces the body limit while reading
+the upload, even without `Content-Length`. A lower application request limit takes precedence.
+
+An empty image, mismatched file signature, malformed form, or invalid alt text
+returns `400`. Oversized uploads and forms with more than two parts return `413`. Unsupported image types return
+`415`. Nonblank alt text requires `DECISIONS_URL`. Missing decisions configuration,
+a failed decision, a vision provider error, or an invalid caption after repair
+returns `502`.
+
+Python callers can set `alt_text` on `Image2TextRequest(data=image_bytes, mime_type="image/png", alt_text=caption)`
+and pass the request to `await describe_image(request)` from `llm_bot.tasks.image2text`.
+Use `client=` to inject the vision client and `decisions_client=` for the decision model.
+For the Taranis Image2Text bot, select the captioning provider in
+[bot settings](configuration.md#image-captioning).
+
 ## `POST /embed`
 
-Creates an embedding for one text using the separately configured OpenAI-compatible
-embedding service. The service sends the text to its `/embeddings` path and returns
-the first embedding vector.
+Creates embeddings through the independent [embedding connection](configuration.md#embedding-connection).
+The service sends no generative prompt and does not apply reasoning settings.
 
-Request body:
-
-```json
-{
-  "text": "Text to embed"
-}
-```
-
-Response body:
+For one text:
 
 ```json
-{
-  "embedding": [0.012, -0.034, 0.056]
-}
+{"text": "Text to embed", "dimensions": 3}
 ```
 
-If `API_KEY` is configured, send it as:
-
-```http
-Authorization: Bearer <API_KEY>
+```json
+{"embedding": [0.25, -0.5, 0.75]}
 ```
+
+For a batch:
+
+```json
+{"text": ["First text", "Second text"], "dimensions": 3}
+```
+
+```json
+{"embeddings": [[0.25, -0.5, 0.75], [0.5, 0.25, -0.75]]}
+```
+
+`dimensions` is optional and requires provider support. Inputs must be nonblank;
+batches must be nonempty. Vectors must be finite, nonzero, and have consistent
+lengths matching `dimensions` when supplied. Provider indices determine batch
+output order; missing, duplicate, or unexpected indices fail validation.
+Invalid requests return `400`; provider or output failures return a static `502`.
+If `API_KEY` is configured, send `Authorization: Bearer <API_KEY>`.
+Chunking, indexing, storage, and similarity search belong to the caller.
+
+Python callers use `EmbeddingClient.create_embedding()` or `create_embeddings()`
+with the `inference` extra. With an application-owned HTTP transport, use
+`build_request()` and `parse_response()` from the base package instead.
 
 ## `POST /sentiment`
 
 Analyzes sentiment using the independent [decisions connection](configuration.md#decisions-connection).
 `DECISIONS_URL` is required. Both `systemone` and `openai` modes are supported.
-The label is the most probable of `positive`, `negative`, and `neutral`; `score`
-is that label's probability, without rounding or renormalizing. Ties prefer
-`neutral`, then `positive`, then `negative`.
+The default labels are `positive`, `negative`, and `neutral`. Set `include_mixed: true`
+to add a fourth choice. The score is the winning label's probability without rounding
+or renormalizing. Ties prefer `neutral`, then `positive`, then `negative`, then `mixed`.
+
+Sentiment describes the tone expressed in the text, not whether a reported event
+is harmful or beneficial. Factual reporting of a breach, vulnerability, loss, or
+recovery does not by itself express negative or positive sentiment or an emotion.
+`mixed` means the text clearly expresses both substantial positive and negative
+sentiment (for example, "I love the interface, but I hate the support"). `neutral`
+also covers mixed tone in the default three-label mode.
 
 Request body:
 
 ```json
 {
-  "text": "The launch was a success.",
-  "include_emotions": true
+  "text": "I love the interface, but I hate the support.",
+  "include_emotions": true,
+  "include_mixed": true
 }
 ```
 
@@ -149,7 +223,7 @@ Response body without emotions:
 ```json
 {
   "sentiment": {
-    "label": "positive",
+    "label": "mixed",
     "score": 0.88
   }
 }
@@ -160,9 +234,9 @@ Response body with emotions:
 ```json
 {
   "sentiment": {
-    "label": "negative",
+    "label": "mixed",
     "score": 0.91,
-    "emotions": ["fear", "anger"]
+    "emotions": ["joy", "anger"]
   }
 }
 ```
@@ -174,6 +248,8 @@ Each of the eight Plutchik emotions is assessed with an independent yes/no quest
 in the same provider request. An emotion is included only when its `yes` probability
 exceeds `0.5` and it is compatible with the winning sentiment: joy/trust for positive,
 fear/sadness/disgust/anger for negative, and surprise/anticipation for any sentiment.
+All eight emotions are compatible with `mixed`, allowing positive and negative
+emotions together; each still needs independent evidence and probability above `0.5`.
 The array follows Plutchik order: joy, trust, fear, surprise, sadness, disgust, anger,
 anticipation, with no duplicates.
 
@@ -460,7 +536,9 @@ Authorization: Bearer <API_KEY>
 ## `POST /entity-relation-extraction`
 
 Extracts schema-constrained entities and directed relationships using only information explicitly
-stated in the supplied text. Entity and relation type names are caller-defined. Relation source
+stated in the supplied text. Reasoning defaults to `low`; an explicit request can override it.
+This is initial generation only; Decisions verification belongs to the caller.
+Entity and relation type names are caller-defined. Relation source
 and target types must reference declared entity types.
 
 Request body:
@@ -515,67 +593,40 @@ If no schema-valid explicit extraction exists, both response lists are empty.
 
 ## `POST /graph-query-generation`
 
-Generates one AGE-compatible, read-only Cypher query from a natural-language question and a
-caller-supplied graph schema. The service returns parameters separately, validates the query
-against the allowed labels, relationship directions, and queryable properties, and requires a
-bounded `LIMIT`. It does not execute Cypher, connect to PostgreSQL, or persist anything.
-
-`graph_name` is part of the caller contract but is never embedded in the generated Cypher. The
-caller must bind that fixed name separately when it executes the returned query.
-
-Request body:
+Returns a structured retrieval plan. It does not return or execute Cypher or SQL.
+The caller supplies the same entity/relationship vocabulary used for extraction,
+resolves article filters separately, enforces permissions, and compiles the plan into fixed queries.
 
 ```json
 {
   "question": "Which organization employs Alice?",
-  "graph_name": "knowledge_graph",
   "schema": {
-    "node_labels": [
-      {
-        "label": "Person",
-        "properties": [
-          {"name": "name", "type": "string"}
-        ]
-      },
-      {
-        "label": "Organization",
-        "properties": [
-          {"name": "name", "type": "string"}
-        ]
-      }
+    "entity_types": [
+      {"name": "Person", "description": "A person"},
+      {"name": "Organization", "description": "An organization"}
     ],
-    "relationship_types": [
-      {
-        "type": "WORKS_AT",
-        "source_labels": ["Person"],
-        "target_labels": ["Organization"],
-        "properties": []
-      }
-    ],
-    "default_limit": 25,
-    "maximum_limit": 100
-  }
+    "relation_types": [
+      {"name": "WORKS_AT", "source_types": ["Person"], "target_types": ["Organization"]}
+    ]
+  },
+  "context": {}
 }
 ```
-
-Response body:
 
 ```json
 {
-  "cypher": "MATCH (p:Person)-[:WORKS_AT]->(o:Organization) WHERE p.name = $person_name RETURN o.name AS result LIMIT 25",
-  "parameters": {
-    "person_name": "Alice"
-  },
-  "explanation": "Returns organizations that employ the named person."
+  "names": ["alice"],
+  "entity_types": ["Person"],
+  "relationships": ["WORKS_AT"],
+  "hops": 1
 }
 ```
 
-Only standard unquoted identifiers are accepted in the supplied graph schema. Generated values
-must use named `$parameter` placeholders. Mutations, procedures, administration, external data
-loading, dynamic schema access, comments, multiple statements, and unbounded results are rejected.
-Every relationship must specify an allowed type, and `RETURN` must contain one
-expression aliased as `result` (which may be a map or a function call).
-Invalid model output receives the service's standard single repair attempt.
+`context` can contain conversation history to interpret the question. The planner
+only returns entity names, entity types, relationships, and hop count; article
+filters belong to the caller. Names are stripped and case-folded. Empty lists
+mean unrestricted graph search, and hops are limited to zero through three.
+Unknown types or extra output fields trigger the common repair attempt.
 
 ## `POST /ner-link`
 
@@ -694,3 +745,21 @@ configuration, including:
 - active non-secret config such as the current reasoning profile and whether
   lookup/linking is configured
 - decisions URL configured status, model, payload mode, and timeout (URL and key omitted)
+
+
+## Prepared HRAG tasks
+
+Use `prepare_entity_relationship_extraction(request)`,
+`prepare_graph_query_generation(request)`, and `prepare_hrag(request)` from their
+existing task modules. Each returns an `LLMTask` with prompt, schema, parser,
+request reasoning settings, and the common one-repair execution path.
+
+Extraction defaults to low reasoning in immediate and batch execution. Library
+callers can pass `result_model=...` and `validate=...` to extraction for exact
+source quotes and assertion polarity. The caller computes source offsets and
+performs any Decisions verification. The HTTP extraction response includes a
+confidence field; that score is not Decisions verification.
+
+Install `[inference]` for bundled clients or `[server]` for the HTTP service.
+The base package exposes these prepared tasks with an injected transport and
+supports Python 3.13 and newer.
