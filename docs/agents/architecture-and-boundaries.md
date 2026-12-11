@@ -70,13 +70,14 @@ The HTTP route and Python callers use `describe_image`. See [image caption batch
 - `input`, `text.format`, and `reasoning.effort` for Responses mode
 - `messages`, `response_format.json_schema`, and `reasoning_effort` for Chat Completions mode
 
-Provider-specific `thinking_budget_tokens` is forwarded unchanged in either mode. Chat Completions responses are normalized to `output_text` before task parsing. Keep transport translation in the client rather than branching on API mode inside individual tasks.
+Provider-specific `thinking_budget_tokens` is forwarded unchanged in either mode. Chat Completions responses are normalized to `output_text` before task parsing, keeping the upstream `usage` unchanged when present. Keep transport translation in the client rather than branching on API mode inside individual tasks.
 
 `DecisionsClient` uses independent `DECISIONS_*` settings and a full endpoint URL.
 It translates named `ChoiceQuestion` objects to System One (`state`/question map)
 or OpenAI Decisions (`input`/question list), and validates both response formats
 into named probability distributions. It rejects missing/extra labels, invalid
-probabilities, duplicates, and refusals. It never applies reasoning profiles or
+probabilities, duplicates, and refusals. `create_decision_response()` returns the
+unparsed provider JSON, including `usage`; `create_decision()` parses it. It never applies reasoning profiles or
 generative repair. Cybersecurity classification selects it when `DECISIONS_URL`
 is set; an explicitly injected client overrides that selection. Fine-grained
 classification (`/classify`) and sentiment (`/sentiment`) always use decisions and require `DECISIONS_URL`.
