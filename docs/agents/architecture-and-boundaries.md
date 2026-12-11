@@ -10,7 +10,8 @@ Read this before changing application structure, routes, schemas, prompts, upstr
 - `llm_bot/app.py`: Quart application factory, logging setup, and blueprint registration.
 - `llm_bot/routes.py`: HTTP boundary, optional bearer authentication, common validation/error mapping, health/docs/info endpoints, and task dispatch.
 - `llm_bot/schemas.py`: Pydantic request, response, lookup, and internal cluster models. This is the runtime source of truth for payload validation.
-- `llm_bot/client.py`: asynchronous OpenAI-compatible transport for Responses and Chat Completions APIs.
+- `llm_bot/client.py`: asynchronous OpenAI-compatible transport for Responses and Chat Completions APIs; it translates transport and HTTP failures into `UpstreamLLMError`.
+- `llm_bot/errors.py`: errors shared by clients and tasks, free of optional dependencies so task modules import without the `inference` extra.
 - `llm_bot/decisions_client.py`: independent decisions transport for named choice questions, translating System One and OpenAI formats.
 - `llm_bot/lookup_client.py`: asynchronous client for the external entity-candidate lookup service.
 - `llm_bot/reasoning.py`: provider-specific reasoning prompt and output normalization.
@@ -118,7 +119,7 @@ Each primary task module generally owns:
 - parsing and validating model output
 - creating or accepting an injectable client
 
-Shared output extraction, noisy-JSON recovery, reasoning handling, and repair live in `llm_utils.py` and `reasoning.py`. Shared story formatting, language selection, and truncation live in `task_utils.py`. NER cleanup lives in `ner_postprocessing.py`. After the common repair attempt fails, NER may recover complete, schema-valid entity pairs from a truncated JSON object while discarding its incomplete suffix. Reuse these boundaries rather than duplicating their behavior.
+Shared output extraction, noisy-JSON recovery, reasoning handling, and repair live in `llm_utils.py` and `reasoning.py`. Shared story formatting, language selection, and truncation live in `task_utils.py`. NER cleanup lives in `ner_postprocessing.py`. After the common repair attempt fails, NER may recover complete, schema-valid entity pairs from a truncated JSON object while discarding its incomplete suffix. Clustering may likewise patch the repaired output (drop unknown IDs, keep duplicates in their first cluster, add missing stories as singletons) unless `CLUSTER_RECOVER_INVALID_OUTPUT` is disabled; via `LLMTask.recover_initial_response` it falls back to patching the first output when the repair request fails or its output is unusable. NER does not use this fallback. Reuse these boundaries rather than duplicating their behavior.
 
 Prompts, JSON Schema definitions, and Pydantic response models form one contract. Change and test them together. Never trust structured-output support alone: all model output must still pass local parsing and Pydantic/task-specific validation.
 
@@ -149,7 +150,7 @@ The service is stateless: it has no database or queue. Its external state bounda
 - `StoryRequest` holds the shared title/summary input validation; `NerLinkRequest` extends `NerRequest` with linking options.
 - Response models generally forbid unknown fields and serialize aliases where required, such as `non-cybersecurity`.
 - Trailing slashes are accepted because the Quart URL map disables strict slashes.
-- Story IDs are remapped to compact integer IDs for clustering and validated/remapped back before returning them; every input story must appear exactly once.
+- Story IDs are remapped to compact integer IDs for clustering. Membership is validated on those integers, so repair errors name the numbers the model saw; every input story must appear exactly once unless the documented recovery applies. `cluster_reasons` are requested but neither validated nor returned.
 - Clustering uses only story summaries and tags. Summaries may be omitted, null, or empty; non-null summaries are truncated to `CLUSTER_MAX_CONTENT_CHARS_PER_STORY`. Extra story fields, including news items and titles, are not sent to the model.
 - Summary input and output are bounded by configuration. Title input is bounded, but overlong model titles are not truncated by the service.
 - Reasoning content is diagnostic output and must be stripped before JSON parsing when configured.

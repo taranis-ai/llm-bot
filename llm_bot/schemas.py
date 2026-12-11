@@ -526,6 +526,13 @@ class StoryClusterItem(BaseModel):
 class ClusterRequest(LLMRequest):
     stories: list[StoryClusterItem] = Field(min_length=1)
 
+    @field_validator("stories")
+    @classmethod
+    def validate_unique_story_ids(cls, stories: list[StoryClusterItem]) -> list[StoryClusterItem]:
+        if len({story.id for story in stories}) != len(stories):
+            raise ValueError("Story IDs must be unique")
+        return stories
+
 
 class ClusterIds(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -533,31 +540,19 @@ class ClusterIds(BaseModel):
     event_clusters: list[list[str]] = Field(min_length=1)
 
 
-class ClusterReason(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    story_ids: list[str] = Field(min_length=2)
-    reason: str = Field(min_length=1)
-
-
 class LLMClusterIds(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    event_clusters: list[list[int]] = Field(min_length=1)
-
-
-class LLMClusterReason(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    story_ids: list[int] = Field(min_length=2)
-    reason: str = Field(min_length=1)
+    # May be empty: validation reports every story as missing, and recovery fills them in as singletons.
+    event_clusters: list[list[int]]
 
 
 class LLMClusterResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     cluster_ids: LLMClusterIds
-    cluster_reasons: list[LLMClusterReason]
+    # Requested from the model but discarded; any value, or none at all, must not fail a run.
+    cluster_reasons: Any = None
     message: str = Field(min_length=1)
 
 

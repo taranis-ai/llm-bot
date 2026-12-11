@@ -1,5 +1,6 @@
 import json
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -8,7 +9,6 @@ from llm_bot.config import Config
 from llm_bot.log import logger
 from llm_bot.schemas import (
     ClusterIds,
-    ClusterReason,
     ClusterRequest,
     ClusterResponse,
     LLMClusterResponse,
@@ -54,91 +54,82 @@ def build_cluster_messages(request: ClusterRequest) -> list[dict[str, str]]:
     ]
 
 
-def remap_story_ids(story_ids: list[int], story_id_map: dict[int, str]) -> list[str]:
-    remapped_story_ids: list[str] = []
-    unknown_story_ids: list[int] = []
-    for story_id in story_ids:
-        if story_id not in story_id_map:
-            unknown_story_ids.append(story_id)
-            continue
-        remapped_story_ids.append(story_id_map[story_id])
-
-    if unknown_story_ids:
-        raise InvalidLLMOutputError(
-            f"Unexpected story IDs in cluster output: {', '.join(str(story_id) for story_id in sorted(unknown_story_ids))}"
-        )
-
-    return remapped_story_ids
+def format_story_id_ranges(story_ids: Iterable[int]) -> str:
+    """Format prompt story numbers compactly, for example ``[1, 2, 3, 7]`` as ``"1-3, 7"``."""
+    ranges: list[list[int]] = []
+    for story_id in sorted(set(story_ids)):
+        if ranges and story_id == ranges[-1][1] + 1:
+            ranges[-1][1] = story_id
+        else:
+            ranges.append([story_id, story_id])
+    return ", ".join(str(first) if first == last else f"{first}-{last}" for first, last in ranges)
 
 
-def remap_cluster_response(
-    response: LLMClusterResponse,
-    *,
-    story_id_map: dict[int, str],
-) -> tuple[ClusterIds, list[ClusterReason], str]:
-    cluster_ids = ClusterIds(event_clusters=[remap_story_ids(cluster, story_id_map) for cluster in response.cluster_ids.event_clusters])
-    cluster_reasons = [
-        ClusterReason(story_ids=remap_story_ids(reason.story_ids, story_id_map), reason=reason.reason) for reason in response.cluster_reasons
-    ]
-    return cluster_ids, cluster_reasons, response.message
+def validate_llm_cluster_ids(event_clusters: list[list[int]], story_id_map: dict[int, str]) -> None:
+    """Require every prompt story number exactly once; report problems with the numbers the model saw."""
+    assigned_story_ids = [story_id for cluster in event_clusters for story_id in cluster]
+    counts = Counter(assigned_story_ids)
+    problems = []
+    if duplicate_ids := [story_id for story_id, count in counts.items() if count > 1]:
+        problems.append(f"Duplicate story IDs in cluster output: {format_story_id_ranges(duplicate_ids)}")
+    if missing_ids := story_id_map.keys() - counts.keys():
+        problems.append(f"Missing story IDs in cluster output: {format_story_id_ranges(missing_ids)}")
+    if unknown_ids := counts.keys() - story_id_map.keys():
+        problems.append(f"Unexpected story IDs in cluster output: {format_story_id_ranges(unknown_ids)}")
+    if problems:
+        raise InvalidLLMOutputError("; ".join(problems))
 
 
-def validate_cluster_response(
-    cluster_ids: ClusterIds,
-    cluster_reasons: list[ClusterReason],
-    message: str,
-    *,
-    expected_story_ids: set[str],
-) -> ClusterResponse:
-    assigned_story_ids: list[str] = [story_id for cluster in cluster_ids.event_clusters for story_id in cluster]
-    assigned_story_id_set = set(assigned_story_ids)
-
-    if len(assigned_story_ids) != len(assigned_story_id_set):
-        duplicate_ids = sorted(story_id for story_id, count in Counter(assigned_story_ids).items() if count > 1)
-        raise InvalidLLMOutputError(f"Duplicate story IDs in cluster output: {', '.join(duplicate_ids)}")
-
-    missing_story_ids = sorted(expected_story_ids - assigned_story_id_set)
-    if missing_story_ids:
-        raise InvalidLLMOutputError(f"Missing story IDs in cluster output: {', '.join(missing_story_ids)}")
-
-    unexpected_story_ids = sorted(assigned_story_id_set - expected_story_ids)
-    if unexpected_story_ids:
-        raise InvalidLLMOutputError(f"Unexpected story IDs in cluster output: {', '.join(unexpected_story_ids)}")
-
-    non_singleton_clusters = {frozenset(cluster) for cluster in cluster_ids.event_clusters if len(cluster) >= 2}
-    reason_clusters = [frozenset(reason.story_ids) for reason in cluster_reasons]
-
-    if len(reason_clusters) != len(set(reason_clusters)):
-        raise InvalidLLMOutputError("Duplicate cluster_reasons entries in cluster output")
-
-    if set(reason_clusters) - non_singleton_clusters:
-        raise InvalidLLMOutputError("cluster_reasons contains entries that do not match any returned non-singleton cluster")
-
-    if non_singleton_clusters - set(reason_clusters):
-        raise InvalidLLMOutputError("Missing cluster_reasons entries for returned non-singleton clusters")
-
-    return ClusterResponse(cluster_ids=cluster_ids, message=message)
+def remap_event_clusters(event_clusters: list[list[int]], story_id_map: dict[int, str]) -> ClusterIds:
+    return ClusterIds(event_clusters=[[story_id_map[story_id] for story_id in cluster] for cluster in event_clusters])
 
 
-def parse_cluster_response(
-    response_data: dict[str, Any],
-    *,
-    expected_story_ids: set[str],
-    story_id_map: dict[int, str],
-) -> ClusterResponse:
+def load_llm_cluster_response(response_data: dict[str, Any]) -> LLMClusterResponse:
     output_text = get_output_text(response_data)
     logger.debug("Raw cluster output: %s", output_text)
-    parsed_output = loads_json_output(output_text)
-    cluster_ids, cluster_reasons, message = remap_cluster_response(
-        LLMClusterResponse.model_validate(parsed_output),
-        story_id_map=story_id_map,
+    return LLMClusterResponse.model_validate(loads_json_output(output_text))
+
+
+def parse_cluster_response(response_data: dict[str, Any], *, story_id_map: dict[int, str]) -> ClusterResponse:
+    response = load_llm_cluster_response(response_data)
+    event_clusters = response.cluster_ids.event_clusters
+    validate_llm_cluster_ids(event_clusters, story_id_map)
+    # cluster_reasons are requested from the model but not returned, so they are not validated.
+    return ClusterResponse(cluster_ids=remap_event_clusters(event_clusters, story_id_map), message=response.message)
+
+
+def recover_cluster_response(response_data: dict[str, Any], *, story_id_map: dict[int, str]) -> ClusterResponse:
+    """Patch an invalid final cluster output instead of discarding the whole run.
+
+    Unknown story numbers are dropped, a duplicated story stays in its first cluster, and every missing
+    story is returned as a singleton cluster.
+    """
+    response = load_llm_cluster_response(response_data)
+    seen: set[int] = set()
+    event_clusters: list[list[int]] = []
+    unknown_count = duplicate_count = 0
+    for cluster in response.cluster_ids.event_clusters:
+        kept: list[int] = []
+        for story_id in cluster:
+            if story_id not in story_id_map:
+                unknown_count += 1
+            elif story_id in seen:
+                duplicate_count += 1
+            else:
+                seen.add(story_id)
+                kept.append(story_id)
+        if kept:
+            event_clusters.append(kept)
+    missing_ids = [story_id for story_id in story_id_map if story_id not in seen]
+    event_clusters.extend([story_id] for story_id in missing_ids)
+    logger.warning(
+        "cluster recovery: %d/%d story IDs filled as singletons, %d unknown IDs dropped, %d duplicate IDs dropped",
+        len(missing_ids),
+        len(story_id_map),
+        unknown_count,
+        duplicate_count,
     )
-    return validate_cluster_response(
-        cluster_ids,
-        cluster_reasons,
-        message,
-        expected_story_ids=expected_story_ids,
-    )
+    return ClusterResponse(cluster_ids=remap_event_clusters(event_clusters, story_id_map), message=response.message)
 
 
 def get_cluster_response_format() -> dict[str, Any]:
@@ -196,7 +187,6 @@ def get_cluster_response_format() -> dict[str, Any]:
 def prepare_cluster(request: ClusterRequest) -> LLMTask[ClusterResponse]:
     story_id_map = build_story_id_map(request.stories)
     system_message, user_message = build_cluster_messages(request)
-    expected_story_ids = {story.id for story in request.stories}
     return LLMTask(
         task_name="cluster",
         reasoning_effort=request.reasoning_effort,
@@ -204,11 +194,13 @@ def prepare_cluster(request: ClusterRequest) -> LLMTask[ClusterResponse]:
         user_input=user_message["content"],
         system_input=system_message["content"],
         response_format=get_cluster_response_format(),
-        parse_response=lambda response_data: parse_cluster_response(
-            response_data,
-            expected_story_ids=expected_story_ids,
-            story_id_map=story_id_map,
+        parse_response=lambda response_data: parse_cluster_response(response_data, story_id_map=story_id_map),
+        recover_response=(
+            (lambda response_data: recover_cluster_response(response_data, story_id_map=story_id_map))
+            if Config.CLUSTER_RECOVER_INVALID_OUTPUT
+            else None
         ),
+        recover_initial_response=Config.CLUSTER_RECOVER_INVALID_OUTPUT,
     )
 
 

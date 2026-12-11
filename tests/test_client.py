@@ -1,4 +1,5 @@
 import pytest
+from niquests.exceptions import ConnectionError as NiquestsConnectionError
 from niquests.exceptions import HTTPError
 
 from llm_bot.client import LLMClient, UpstreamLLMError
@@ -28,6 +29,8 @@ class FakeSession:
         return False
 
     async def post(self, path, json, timeout):
+        if isinstance(self.response, Exception):
+            raise self.response
         self.path = path
         self.json = json
         self.timeout = timeout
@@ -232,3 +235,20 @@ async def test_create_response_uses_chat_completions_payload(monkeypatch):
             "schema": {"type": "object"},
         },
     }
+
+
+@pytest.mark.asyncio
+async def test_create_response_wraps_transport_errors(monkeypatch):
+    session = FakeSession(response=NiquestsConnectionError("connection refused"))
+    monkeypatch.setattr("llm_bot.client.AsyncSession", lambda *, base_url=None, headers=None: session)
+    client = LLMClient(
+        base_url="https://example.invalid/v1",
+        api_key="test-key",
+        model="test-model",
+        api_mode="responses",
+        timeout=30,
+        reasoning_effort="",
+    )
+
+    with pytest.raises(UpstreamLLMError, match="LLM request failed: ConnectionError"):
+        await client.create_response("Return JSON only.", "Story text")

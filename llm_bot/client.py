@@ -2,14 +2,13 @@ import json
 from typing import Any
 
 from niquests import AsyncSession
-from niquests.exceptions import HTTPError
+from niquests.exceptions import HTTPError, RequestException
 
 from llm_bot.config import Config
+from llm_bot.errors import UpstreamLLMError
 from llm_bot.schemas import ImageInput
 
-
-class UpstreamLLMError(RuntimeError):
-    pass
+__all__ = ["LLMClient", "UpstreamLLMError"]
 
 
 class LLMClient:
@@ -159,7 +158,11 @@ class LLMClient:
         path, payload = self._request_target(system_input, user_input, response_format)
 
         async with AsyncSession(base_url=self.base_url, headers=self._headers()) as session:
-            response = await session.post(path, json=payload, timeout=self.timeout)
+            try:
+                response = await session.post(path, json=payload, timeout=self.timeout)
+            except RequestException as exc:
+                # Callers only handle UpstreamLLMError, so transport failures must not leak niquests types.
+                raise UpstreamLLMError(f"LLM request failed: {type(exc).__name__}") from exc
             try:
                 response.raise_for_status()
             except HTTPError as exc:
