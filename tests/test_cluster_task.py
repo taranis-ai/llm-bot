@@ -17,7 +17,7 @@ from llm_bot.tasks.llm_utils import InvalidLLMOutputError
 from tests.test_helpers import StubLLMClient
 
 
-def test_build_cluster_messages_uses_only_summary_and_tags(monkeypatch):
+def test_build_cluster_messages_builds_summary_from_news_items(monkeypatch):
     monkeypatch.setattr("llm_bot.tasks.cluster.Config.CLUSTER_MAX_CONTENT_CHARS_PER_STORY", 30)
     request = ClusterRequest.model_validate(
         {
@@ -57,7 +57,7 @@ def test_build_cluster_messages_uses_only_summary_and_tags(monkeypatch):
             {
                 "id": 1,
                 "tags": {"APT29": "GROUP", "Microsoft": "ORG"},
-                "summary": "Story summary about phishing…",
+                "summary": "Title: Initial report\nPublish…",
             }
         ]
     }

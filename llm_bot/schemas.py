@@ -521,6 +521,8 @@ class StoryClusterItem(BaseModel):
     id: str = Field(min_length=1)
     tags: dict[str, StoryTag]
     summary: str | None = None
+    # Raw Taranis news items; when present, the cluster summary is built from them and `summary` is ignored.
+    news_items: list[dict[str, Any]] | None = None
 
 
 class ClusterRequest(LLMRequest):

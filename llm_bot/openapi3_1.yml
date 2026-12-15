@@ -978,8 +978,9 @@ paths:
         Accepts a batch of stories and returns event clusters in the shape
         expected by the existing Taranis story bot integration.
         Each story requires its original ID and a name-keyed tags dictionary,
-        which may be empty. Clustering uses only summaries and tags; other story
-        fields are ignored. Summaries may be omitted, null, or empty and are
+        which may be empty. Clustering uses only tags and either the story's news_items
+        (preferred: the text is built from the earliest item) or its summary; other
+        story fields are ignored. Summaries may be omitted, null, or empty and are
         truncated to CLUSTER_MAX_CONTENT_CHARS_PER_STORY (default: 800 characters)
         before being sent to the model. Returned clusters use the original IDs.
         If the model output is still invalid after one repair attempt and
@@ -2107,6 +2108,16 @@ components:
         summary:
           type: [string, "null"]
           default: null
+        news_items:
+          description: |
+            Raw news items of the story. When present and non-empty, the clustering text is built
+            from the earliest item (title, publication time in UTC, source host, content lead)
+            and `summary` is ignored.
+          type: [array, "null"]
+          default: null
+          items:
+            type: object
+            additionalProperties: true
     ClusterRequest:
       type: object
       additionalProperties: false
