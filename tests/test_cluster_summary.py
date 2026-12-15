@@ -1,4 +1,5 @@
 import pytest
+from pydantic import ValidationError
 
 from llm_bot.schemas import StoryClusterItem
 from llm_bot.tasks.cluster import build_llm_story
@@ -79,3 +80,15 @@ def test_build_llm_story_keeps_summary_without_news_items(news_items):
     story = StoryClusterItem.model_validate({"id": "s1", "tags": {}, "summary": "caller summary", "news_items": news_items})
 
     assert build_llm_story(story, 1)["summary"] == "caller summary"
+
+
+@pytest.mark.parametrize("field, value", [("published", 1735689600), ("title", 42), ("source", {"url": "https://x.example"})])
+def test_story_cluster_item_rejects_non_string_news_item_fields(field, value):
+    with pytest.raises(ValidationError):
+        StoryClusterItem.model_validate({"id": "s1", "tags": {}, "news_items": [{field: value}]})
+
+
+def test_story_cluster_item_keeps_extra_news_item_fields():
+    story = StoryClusterItem.model_validate({"id": "s1", "tags": {}, "news_items": [{"title": "T", "hash": "abc", "tags": []}]})
+
+    assert story.model_dump()["news_items"][0]["hash"] == "abc"

@@ -2116,8 +2116,22 @@ components:
           type: [array, "null"]
           default: null
           items:
-            type: object
-            additionalProperties: true
+            $ref: "#/components/schemas/ClusterNewsItem"
+    ClusterNewsItem:
+      type: object
+      additionalProperties: true
+      properties:
+        title:
+          type: [string, "null"]
+        content:
+          type: [string, "null"]
+        published:
+          type: [string, "null"]
+          description: ISO 8601 timestamp; without a time zone it is read as UTC.
+        link:
+          type: [string, "null"]
+        source:
+          type: [string, "null"]
     ClusterRequest:
       type: object
       additionalProperties: false

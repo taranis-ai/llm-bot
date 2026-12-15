@@ -446,10 +446,20 @@ Authorization: Bearer <API_KEY>
 ## `POST /cluster`
 
 Each story requires its original `id` and a name-keyed `tags` dictionary (which may
-be empty). `summary` is optional and may be `null` or empty. Clustering uses only
-summaries and tags; extra fields such as `news_items` and `title` are ignored.
-`CLUSTER_MAX_CONTENT_CHARS_PER_STORY` limits each summary sent to the model
-(default: 800 characters). Returned clusters contain the original story IDs.
+be empty). Clustering uses the tags plus one text per story:
+
+- If the story has non-empty `news_items`, the text is built from its earliest
+  item (by `published`; items without a valid date sort last):
+  `Title: …`, `Published: YYYY-MM-DD HH:MM` (UTC), `Source: <host>` (from `link`,
+  else `source`) and `Lead: …`. Title and lead are cut to `CLUSTER_TITLE_CHARS`
+  (default: 300) and `CLUSTER_LEAD_CHARS` (default: 100). A given `summary` is
+  then ignored. `title`, `content`, `published`, `link` and `source` must be
+  strings or `null`; other item fields are accepted and ignored.
+- Otherwise the optional `summary` is used; it may be `null` or empty.
+
+Other story fields such as `title` are ignored. `CLUSTER_MAX_CONTENT_CHARS_PER_STORY`
+limits each text sent to the model (default: 800 characters). Returned clusters
+contain the original story IDs.
 
 Every story must appear in exactly one cluster. If the model omits, duplicates,
 or invents story IDs, the service retries once and reports the affected prompt

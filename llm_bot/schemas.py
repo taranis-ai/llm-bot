@@ -515,6 +515,17 @@ class StoryTag(BaseModel):
     tag_type: str
 
 
+class ClusterNewsItem(BaseModel):
+    # Taranis sends many more item fields; only the ones used for the cluster text are typed.
+    model_config = ConfigDict(extra="allow")
+
+    title: str | None = None
+    content: str | None = None
+    published: str | None = None
+    link: str | None = None
+    source: str | None = None
+
+
 class StoryClusterItem(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -522,7 +533,7 @@ class StoryClusterItem(BaseModel):
     tags: dict[str, StoryTag]
     summary: str | None = None
     # Raw Taranis news items; when present, the cluster summary is built from them and `summary` is ignored.
-    news_items: list[dict[str, Any]] | None = None
+    news_items: list[ClusterNewsItem] | None = None
 
 
 class ClusterRequest(LLMRequest):
