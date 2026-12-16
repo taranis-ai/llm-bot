@@ -2108,6 +2108,9 @@ components:
         summary:
           type: [string, "null"]
           default: null
+        title:
+          description: Used as the title when the earliest news item has none.
+          type: [string, "null"]
         news_items:
           description: |
             Raw news items of the story. When present and non-empty, the clustering text is built
