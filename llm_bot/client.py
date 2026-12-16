@@ -131,13 +131,16 @@ class LLMClient:
             return response_data
         message = choices[0].get("message", {})
         content = message.get("content")
-        if isinstance(content, str):
-            return {"output_text": content}
         if isinstance(content, list):
             text_parts = [str(item.get("text")) for item in content if isinstance(item, dict) and item.get("text")]
-            if text_parts:
-                return {"output_text": "".join(text_parts)}
-        return response_data
+            content = "".join(text_parts) if text_parts else None
+        if not isinstance(content, str):
+            return response_data
+        normalized: dict[str, Any] = {"output_text": content}
+        # Callers record token usage from the raw provider value; keep it unchanged.
+        if "usage" in response_data:
+            normalized["usage"] = response_data["usage"]
+        return normalized
 
     def _request_target(
         self,

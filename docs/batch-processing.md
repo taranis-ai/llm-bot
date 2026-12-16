@@ -60,6 +60,11 @@ body = task.build_request(client)
 # Later: result = task.parse_result(provider_response_body, client)
 ```
 
+Raw provider bodies carry the token `usage`; parsed results do not. To run a
+decisions task immediately and keep `usage`, call
+`raw = await client.create_decision_response(task.state, task.questions)` and
+then `task.parse_result(raw, client)`.
+
 Preparing several questions in one decisions call differs from a provider batch
 job. Provider batch support for decisions endpoints is not assumed; do not submit
 these bodies to the Chat Completions batch endpoint in the NER example below.
