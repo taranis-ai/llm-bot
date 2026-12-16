@@ -450,14 +450,14 @@ be empty). Clustering uses the tags plus one text per story:
 
 - If the story has non-empty `news_items`, the text is built from its earliest
   item (by `published`; items without a valid date sort last):
-  `Title: …`, `Published: YYYY-MM-DD HH:MM` (UTC), `Source: <host>` (from `link`,
+  `Title: …` (the story's `title` when that item has none), `Published: YYYY-MM-DD HH:MM` (UTC), `Source: <host>` (from `link`,
   else `source`) and `Lead: …`. Title and lead are cut to `CLUSTER_TITLE_CHARS`
   (default: 300) and `CLUSTER_LEAD_CHARS` (default: 100). A given `summary` is
   then ignored. `title`, `content`, `published`, `link` and `source` must be
   strings or `null`; other item fields are accepted and ignored.
 - Otherwise the optional `summary` is used; it may be `null` or empty.
 
-Other story fields such as `title` are ignored. `CLUSTER_MAX_CONTENT_CHARS_PER_STORY`
+The story `title` is only used as that fallback; other story fields are ignored. `CLUSTER_MAX_CONTENT_CHARS_PER_STORY`
 limits each text sent to the model (default: 800 characters). Returned clusters
 contain the original story IDs.
 

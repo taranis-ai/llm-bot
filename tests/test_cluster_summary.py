@@ -92,3 +92,12 @@ def test_story_cluster_item_keeps_extra_news_item_fields():
     story = StoryClusterItem.model_validate({"id": "s1", "tags": {}, "news_items": [{"title": "T", "hash": "abc", "tags": []}]})
 
     assert story.model_dump()["news_items"][0]["hash"] == "abc"
+
+
+def test_build_llm_story_uses_story_title_when_earliest_item_has_none():
+    item = {"title": "", "published": "2023-08-01T21:30:00+00:00", "link": "https://example.org/a", "content": "Lead"}
+    with_title = StoryClusterItem.model_validate({"id": "s1", "tags": {}, "title": "Fallback", "news_items": [item]})
+    without_title = StoryClusterItem.model_validate({"id": "s1", "tags": {}, "news_items": [item]})
+
+    assert build_llm_story(with_title, 1)["summary"] == "Title: Fallback\nPublished: 2023-08-01 21:30\nSource: example.org\nLead: Lead"
+    assert build_llm_story(without_title, 1)["summary"].startswith("Title: \nPublished:")
