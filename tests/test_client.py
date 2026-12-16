@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from niquests.exceptions import ConnectionError as NiquestsConnectionError
 from niquests.exceptions import HTTPError
@@ -188,7 +190,17 @@ async def test_create_response_falls_back_to_raw_upstream_error_text(monkeypatch
 
 @pytest.mark.asyncio
 async def test_create_response_uses_chat_completions_payload(monkeypatch):
-    session = FakeSession(response=FakeResponse(text='{"choices":[{"message":{"content":"{\\"summary\\":\\"Short summary\\"}"}}]}'))
+    # Field names follow an OpenRouter Chat Completions response.
+    usage = {
+        "prompt_tokens": 412,
+        "completion_tokens": 59,
+        "total_tokens": 471,
+        "cost": 0.0000058,
+        "prompt_tokens_details": {"cached_tokens": 256, "cache_write_tokens": 0},
+        "completion_tokens_details": {"reasoning_tokens": 55},
+    }
+    body = {"choices": [{"message": {"content": '{"summary":"Short summary"}'}}], "usage": usage}
+    session = FakeSession(response=FakeResponse(text=json.dumps(body)))
 
     def fake_async_session(*, base_url=None, headers=None):
         session.base_url = base_url
@@ -218,7 +230,7 @@ async def test_create_response_uses_chat_completions_payload(monkeypatch):
         },
     )
 
-    assert response == {"output_text": '{"summary":"Short summary"}'}
+    assert response == {"output_text": '{"summary":"Short summary"}', "usage": usage}
     assert session.path == "/chat/completions"
     assert session.json["messages"] == [
         {"role": "system", "content": "Return JSON only."},

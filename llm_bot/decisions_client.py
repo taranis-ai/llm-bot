@@ -130,6 +130,10 @@ class DecisionsClient:
         return {name: answer.probabilities for name, answer in answers.items()}
 
     async def create_decision(self, state: str, questions: dict[str, ChoiceQuestion]) -> ChoiceProbabilities:
+        return self.parse_response(await self.create_decision_response(state, questions), questions)
+
+    async def create_decision_response(self, state: str, questions: dict[str, ChoiceQuestion]) -> dict[str, Any]:
+        """Return the unparsed provider response, including fields such as ``usage``."""
         if not self.url:
             raise ValueError("DECISIONS_URL is required")
         headers = {"Content-Type": "application/json"}
@@ -149,4 +153,6 @@ class DecisionsClient:
                 response_data = json.loads(response.text, object_pairs_hook=_unique_json_object)
             except ValueError as exc:
                 raise UpstreamLLMError("Invalid decisions response") from exc
-            return self.parse_response(response_data, questions)
+            if not isinstance(response_data, dict):
+                raise UpstreamLLMError("Invalid decisions response") from ValueError("Decisions response must be a JSON object")
+            return response_data

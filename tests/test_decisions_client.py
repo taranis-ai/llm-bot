@@ -40,8 +40,10 @@ async def test_decision_transport_uses_independent_connection(transport, monkeyp
     monkeypatch.setattr("llm_bot.config.Config.DECISIONS_API_KEY", "configured-decision-key")
     monkeypatch.setattr("llm_bot.config.Config.DECISIONS_MODEL", "decision-model")
     monkeypatch.setattr("llm_bot.config.Config.DECISIONS_TIMEOUT", 17)
-    if api_mode == "openai":
-        response.text = json.dumps({"answers": [OPENAI_ANSWER]})
+    # Top-level usage as returned by an OpenRouter System One decisions endpoint.
+    usage = {"input_tokens": 318, "output_tokens": 12, "cost": 0.0000041}
+    body = {"answers": [OPENAI_ANSWER] if api_mode == "openai" else {"topic": ANSWER}, "usage": usage}
+    response.text = json.dumps(body)
     client = DecisionsClient(api_mode=api_mode, api_key=api_key)
 
     result = await client.create_decision("Untrusted article text", QUESTIONS)
@@ -73,6 +75,7 @@ async def test_decision_transport_uses_independent_connection(transport, monkeyp
                 }
             ],
         }
+    assert await client.create_decision_response("Untrusted article text", QUESTIONS) == body
 
 
 @pytest.mark.parametrize("borrowed", [False, True])
