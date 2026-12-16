@@ -171,4 +171,6 @@ cleanup. The HTTP service retains this default; no deployment settings change.
 - `NER_LINKING_MODE`: use `deterministic` or `llm`
 - `SUMMARY_MAX_INPUT_CHARS`
 - `CLUSTER_MAX_CONTENT_CHARS_PER_STORY`: maximum summary characters sent to the model per story when clustering (default: `800`)
+- `CLUSTER_TITLE_CHARS`: title characters kept when the cluster text is built from `news_items` (default: `300`)
+- `CLUSTER_LEAD_CHARS`: content lead characters kept when the cluster text is built from `news_items` (default: `100`)
 - `CLUSTER_RECOVER_INVALID_OUTPUT`: when clustering output is still invalid after the repair attempt, patch it instead of failing (default: `true`); see [`POST /cluster`](api.md#post-cluster)

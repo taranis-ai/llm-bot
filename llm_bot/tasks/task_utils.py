@@ -1,8 +1,11 @@
 from collections import Counter
+from datetime import UTC, datetime
+from urllib.parse import urlsplit
 
 from langcodes import Language
 from langcodes.tag_parser import LanguageTagError
 
+from llm_bot.config import Config
 from llm_bot.schemas import StoryInputNewsItem, StoryRequest
 
 
@@ -71,3 +74,51 @@ def truncate_text(text: str, max_chars: int) -> str:
     if len(text) <= max_chars:
         return text
     return text[: max_chars - 1].rstrip() + "…"
+
+
+HOSTLESS_SCHEMES = ("mailto:", "tel:", "urn:", "data:")
+
+
+def _host(url: str | None, *, bare_host: bool = True) -> str:
+    # hostname drops credentials and port; malformed URLs yield no host instead of failing the batch.
+    url = url or ""
+    if url and "://" not in url and not url.startswith("//"):
+        if not bare_host or url.lower().startswith(HOSTLESS_SCHEMES):
+            # Relative links ("articles/story") and hostless schemes have no host of their own.
+            return ""
+        # Bare hosts like "example.org:8080" would otherwise parse as a scheme or path.
+        url = f"//{url}"
+    try:
+        hostname = urlsplit(url).hostname
+    except ValueError:
+        return ""
+    return (hostname or "").removeprefix("www.")
+
+
+def _published(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        published = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if published.tzinfo is None:
+        published = published.replace(tzinfo=UTC)
+    return published.astimezone(UTC)
+
+
+def _earliest_first(news_item: dict) -> tuple[bool, datetime]:
+    published = _published(news_item.get("published"))
+    # Items without a valid publication date sort last.
+    return published is None, published or datetime.max.replace(tzinfo=UTC)
+
+
+def cluster_summary(story: dict) -> str:
+    """Describe a story by its earliest news item: title, publication time, source host, and text lead."""
+    items = [item for item in story.get("news_items") or [] if isinstance(item, dict)]
+    item = min(items, key=_earliest_first, default={})
+    title = (item.get("title") or story.get("title") or "")[: Config.CLUSTER_TITLE_CHARS]
+    published = _published(item.get("published"))
+    host = _host(item.get("link"), bare_host=False) or _host(item.get("source"))
+    lead = (item.get("content") or "")[: Config.CLUSTER_LEAD_CHARS]
+    return f"Title: {title}\nPublished: {published.strftime('%Y-%m-%d %H:%M') if published else ''}\nSource: {host}\nLead: {lead}"

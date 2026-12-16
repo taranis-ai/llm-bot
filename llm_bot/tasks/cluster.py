@@ -21,7 +21,7 @@ from llm_bot.tasks.llm_utils import (
     get_output_text,
     loads_json_output,
 )
-from llm_bot.tasks.task_utils import truncate_text
+from llm_bot.tasks.task_utils import cluster_summary, truncate_text
 
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "cluster.txt"
 
@@ -35,10 +35,11 @@ def serialize_story_tags(tags: dict[str, StoryTag]) -> dict[str, str]:
 
 
 def build_llm_story(story: StoryClusterItem, llm_story_id: int) -> dict[str, object]:
+    summary = cluster_summary(story.model_dump()) if story.news_items else story.summary
     return {
         "id": llm_story_id,
         "tags": serialize_story_tags(story.tags),
-        "summary": truncate_text(story.summary, Config.CLUSTER_MAX_CONTENT_CHARS_PER_STORY) if story.summary is not None else None,
+        "summary": truncate_text(summary, Config.CLUSTER_MAX_CONTENT_CHARS_PER_STORY) if summary is not None else None,
     }
 
 
