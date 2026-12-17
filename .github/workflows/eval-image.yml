@@ -1,0 +1,140 @@
+# Builds a throwaway image of one commit for taranis-eval (release vs. branch
+# comparisons) and pushes it as
+#
+#   ghcr.io/taranis-ai/taranis-llm-bot:sha-<full commit sha>
+#
+# This workflow NEVER touches :latest, :stable or release tags; those stay with
+# build_and_merge.yml and release.yml.
+#
+# It builds the PR HEAD commit (not GitHub's merge commit), so the tag matches
+# the SHA that taranis-eval resolves for a branch name. Only linux/amd64 is
+# built: the eval cluster (kiebitz) is amd64-only.
+#
+# The shared reusable workflow (taranis-ai/github-actions,
+# build-multiarch-bot-container.yml) is not used here because it has no ref
+# input: it always builds github.sha, which is the merge commit on
+# pull_request and the selected branch (not `ref`) on workflow_dispatch.
+name: Build eval image
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch, tag or full commit SHA to build
+        type: string
+        required: true
+        default: main
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+concurrency:
+  group: eval-image-${{ github.event.pull_request.number || inputs.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build sha-<commit> image for taranis-eval
+    # Fork PRs get no token that can push packages.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      GHCR_IMAGE: ghcr.io/taranis-ai/taranis-${{ github.event.repository.name }}
+      # Passed through env, never interpolated into scripts.
+      BUILD_REF: ${{ github.event.pull_request.head.sha || inputs.ref }}
+    steps:
+      - name: Validate ref
+        shell: bash
+        run: |
+          if [[ ! "$BUILD_REF" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || [[ "$BUILD_REF" == *..* ]]; then
+            echo "::error::Invalid ref '$BUILD_REF' (branch, tag or full commit SHA expected)"
+            exit 1
+          fi
+
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BUILD_REF }}
+          persist-credentials: false
+
+      - name: Derive image tag
+        id: tag
+        shell: bash
+        run: |
+          sha=$(git rev-parse HEAD)
+          tag="sha-${sha}"
+          # Safety net: this workflow must never move a moving or release tag.
+          case "$tag" in
+            latest|stable|[0-9]*.[0-9]*.[0-9]*) echo "::error::refusing to push tag '$tag'"; exit 1 ;;
+          esac
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "image=${GHCR_IMAGE}:${tag}" >> "$GITHUB_OUTPUT"
+          echo "Building $BUILD_REF -> ${GHCR_IMAGE}:${tag}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Skip if the image already exists
+        id: exists
+        shell: bash
+        env:
+          IMAGE: ${{ steps.tag.outputs.image }}
+        run: |
+          if docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then
+            echo "Image $IMAGE already exists - nothing to build."
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and push
+        id: build
+        if: steps.exists.outputs.found != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Containerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.tag.outputs.image }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.tag.outputs.sha }}
+            org.opencontainers.image.description=llm-bot eval build of ${{ env.BUILD_REF }} (not a release)
+          cache-from: type=gha,scope=eval-image
+          cache-to: type=gha,scope=eval-image,mode=max
+
+      - name: Summary
+        shell: bash
+        env:
+          IMAGE: ${{ steps.tag.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          FOUND: ${{ steps.exists.outputs.found }}
+        run: |
+          {
+            echo "### Eval image"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| ref | \`$BUILD_REF\` |"
+            echo "| image | \`$IMAGE\` |"
+            if [ "$FOUND" = true ]; then
+              echo "| status | already existed, not rebuilt |"
+            else
+              echo "| digest | \`$DIGEST\` |"
+            fi
+            echo
+            echo "Use it in taranis-eval: run the \`eval\` workflow with \`candidate: $BUILD_REF\`."
+          } >> "$GITHUB_STEP_SUMMARY"
